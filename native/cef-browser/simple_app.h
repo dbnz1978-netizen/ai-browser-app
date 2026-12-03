@@ -3,6 +3,7 @@
 #include <string>
 
 #include "include/cef_app.h"
+#include "include/cef_command_line.h"
 #include "include/cef_client.h"
 
 class SimpleApp final : public CefApp, public CefBrowserProcessHandler {
@@ -13,6 +14,8 @@ class SimpleApp final : public CefApp, public CefBrowserProcessHandler {
     return this;
   }
 
+  void OnBeforeCommandLineProcessing(const CefString& process_type,
+                                     CefRefPtr<CefCommandLine> command_line) override;
   void OnContextInitialized() override;
   CefRefPtr<CefClient> GetDefaultClient() override;
 
