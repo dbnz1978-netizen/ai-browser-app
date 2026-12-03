@@ -160,10 +160,12 @@ jobs:
           $profileRoot = Join-Path $output "data/session-data/cef-profiles/root"
           $marker = Join-Path $profileRoot "cef-smoke.ready"
           $trace = Join-Path $profileRoot "cef-smoke.trace"
+          $startupTrace = Join-Path $output "data/user-data/cef-prototype/cef-startup.trace"
           $log = Join-Path $output "data/user-data/cef-prototype/cef.log"
 
           Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
           Remove-Item -LiteralPath $trace -Force -ErrorAction SilentlyContinue
+          Remove-Item -LiteralPath $startupTrace -Force -ErrorAction SilentlyContinue
           $env:AI_BROWSER_CEF_SMOKE_TEST = "1"
           $process = $null
 
@@ -176,6 +178,18 @@ jobs:
               $process.Refresh()
 
               if ($process.HasExited) {
+                if (Test-Path -LiteralPath $startupTrace -PathType Leaf) {
+                  Write-Host "CEF entrypoint trace:"
+                  Get-Content -LiteralPath $startupTrace -Tail 80 | Write-Host
+                }
+                if (Test-Path -LiteralPath $trace -PathType Leaf) {
+                  Write-Host "CEF browser trace:"
+                  Get-Content -LiteralPath $trace -Tail 80 | Write-Host
+                }
+                if (Test-Path -LiteralPath $log -PathType Leaf) {
+                  Write-Host "CEF log:"
+                  Get-Content -LiteralPath $log -Tail 40 | Write-Host
+                }
                 throw "CEF application exited before creating both browser contexts. Exit code: $($process.ExitCode)."
               }
 
@@ -186,8 +200,12 @@ jobs:
             }
 
             if (-not $ready) {
+              if (Test-Path -LiteralPath $startupTrace -PathType Leaf) {
+                Write-Host "CEF entrypoint trace:"
+                Get-Content -LiteralPath $startupTrace -Tail 80 | Write-Host
+              }
               if (Test-Path -LiteralPath $trace -PathType Leaf) {
-                Write-Host "CEF startup trace:"
+                Write-Host "CEF browser trace:"
                 Get-Content -LiteralPath $trace -Tail 80 | Write-Host
               }
               if (Test-Path -LiteralPath $log -PathType Leaf) {
