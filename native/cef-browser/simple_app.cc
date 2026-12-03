@@ -397,7 +397,7 @@ class BrowserWindow final : public CefWindowDelegate,
         std::filesystem::path(profile_root_) / L"cef-smoke.ready";
     std::ofstream marker(marker_path, std::ios::binary | std::ios::trunc);
     if (marker) {
-      marker << "Both independent CEF browser contexts were created.\\n";
+      marker << "Both independent CEF browser contexts were created.\n";
       marker.flush();
       smoke_marker_written_ = marker.good();
     }
