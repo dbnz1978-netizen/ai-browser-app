@@ -1,0 +1,771 @@
+import {
+  app,
+  BaseWindow,
+  WebContentsView,
+  dialog,
+  ipcMain,
+  session,
+  shell
+} from "electron";
+import type { IpcMainInvokeEvent, WebContents } from "electron";
+import fs from "node:fs";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { normalizeNavigationInput, isAllowedPageUrl } from "../shared/navigation";
+import { parseBrowserState } from "../shared/state";
+import {
+  BROWSER_STATE_SCHEMA,
+  HEADER_HEIGHT,
+  MAX_TABS,
+  SESSION_COLORS
+} from "../shared/types";
+import type { BrowserSnapshot, BrowserTab, SessionDetails } from "../shared/types";
+
+interface TabRecord extends BrowserTab {
+  view?: WebContentsView;
+  hasLoadedUrl: boolean;
+  isCrashed: boolean;
+}
+
+const appRoot = app.isPackaged
+  ? path.dirname(process.execPath)
+  : process.cwd();
+const storageRoot = app.isPackaged
+  ? path.join(appRoot, "data")
+  : path.join(appRoot, ".local-data");
+const userDataPath = path.join(storageRoot, "user-data");
+const sessionDataPath = path.join(storageRoot, "session-data");
+
+let storageError: string | null = null;
+
+try {
+  fs.mkdirSync(userDataPath, { recursive: true });
+  fs.mkdirSync(sessionDataPath, { recursive: true });
+  const testFile = path.join(userDataPath, ".write-test-" + process.pid);
+  fs.writeFileSync(testFile, "ok", "utf8");
+  fs.unlinkSync(testFile);
+  app.setPath("userData", userDataPath);
+  app.setPath("sessionData", sessionDataPath);
+} catch (error) {
+  storageError = error instanceof Error ? error.message : String(error);
+}
+
+const stateFile = path.join(userDataPath, "browser-state.json");
+const currentDirectory = path.dirname(fileURLToPath(import.meta.url));
+const preloadPath = path.join(currentDirectory, "../preload/index.mjs");
+const rendererPath = path.join(currentDirectory, "../renderer/index.html");
+
+let mainWindow: BaseWindow | null = null;
+let chromeView: WebContentsView | null = null;
+let activeAttachedTabId: string | null = null;
+let activeTabId = "";
+let tabs: TabRecord[] = [];
+let saveTimer: NodeJS.Timeout | null = null;
+
+function createTabRecord(
+  sessionId: string = randomUUID(),
+  sessionName?: string,
+  initialUrl = "",
+  sessionDescription = "",
+  sessionColor?: string
+): TabRecord {
+  const nextNumber = tabs.length + 1;
+  return {
+    id: randomUUID(),
+    sessionId,
+    sessionName: sessionName || ("Аккаунт " + nextNumber),
+    sessionDescription,
+    sessionColor: sessionColor || SESSION_COLORS[(nextNumber - 1) % SESSION_COLORS.length],
+    title: "Новая вкладка",
+    url: initialUrl,
+    isLoading: false,
+    canGoBack: false,
+    canGoForward: false,
+    errorMessage: "",
+    hasLoadedUrl: false,
+    isCrashed: false
+  };
+}
+
+function getTab(tabId: string): TabRecord | undefined {
+  return tabs.find((tab) => tab.id === tabId);
+}
+
+function getActiveTab(): TabRecord | undefined {
+  return getTab(activeTabId);
+}
+
+function toSnapshot(): BrowserSnapshot {
+  return {
+    tabs: tabs.map((tab) => ({
+      id: tab.id,
+      sessionId: tab.sessionId,
+      sessionName: tab.sessionName,
+      sessionDescription: tab.sessionDescription,
+      sessionColor: tab.sessionColor,
+      title: tab.title,
+      url: tab.url,
+      isLoading: tab.isLoading,
+      canGoBack: tab.canGoBack,
+      canGoForward: tab.canGoForward,
+      errorMessage: tab.errorMessage
+    })),
+    activeTabId
+  };
+}
+
+function writeStateNow(): void {
+  if (!stateFile || tabs.length === 0) {
+    return;
+  }
+
+  if (saveTimer) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+
+  const document = {
+    schema: BROWSER_STATE_SCHEMA,
+    ...toSnapshot()
+  };
+  const temporaryFile = stateFile + ".tmp";
+
+  try {
+    fs.mkdirSync(userDataPath, { recursive: true });
+    fs.writeFileSync(temporaryFile, JSON.stringify(document, null, 2), "utf8");
+    fs.renameSync(temporaryFile, stateFile);
+  } catch (error) {
+    console.error("Could not save browser state:", error);
+    try {
+      if (fs.existsSync(temporaryFile)) {
+        fs.unlinkSync(temporaryFile);
+      }
+    } catch {
+      // A leftover temporary file is harmless and can be removed next launch.
+    }
+  }
+}
+
+function scheduleStateSave(): void {
+  if (saveTimer) {
+    clearTimeout(saveTimer);
+  }
+
+  saveTimer = setTimeout(writeStateNow, 350);
+}
+
+function loadSavedState(): BrowserSnapshot | null {
+  if (!fs.existsSync(stateFile)) {
+    return null;
+  }
+
+  try {
+    const raw = JSON.parse(fs.readFileSync(stateFile, "utf8")) as unknown;
+    return parseBrowserState(raw);
+  } catch (error) {
+    console.error("Saved browser state is unreadable:", error);
+    const backupPath = stateFile + ".corrupt-" + Date.now();
+    try {
+      fs.renameSync(stateFile, backupPath);
+    } catch (renameError) {
+      console.error("Could not preserve the damaged state file:", renameError);
+    }
+    return null;
+  }
+}
+
+function publishState(): void {
+  if (chromeView && !chromeView.webContents.isDestroyed()) {
+    chromeView.webContents.send("browser:state", toSnapshot());
+  }
+}
+
+function safePageNavigation(event: Electron.Event, url: string): void {
+  if (url === "about:blank" || isAllowedPageUrl(url)) {
+    return;
+  }
+
+  event.preventDefault();
+
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === "mailto:" || parsed.protocol === "tel:") {
+      void shell.openExternal(url);
+    }
+  } catch {
+    // Invalid or unsupported navigation is blocked.
+  }
+}
+
+function createPageView(tab: TabRecord): WebContentsView {
+  if (tab.view && !tab.view.webContents.isDestroyed()) {
+    return tab.view;
+  }
+
+  const partition = "persist:ai-browser-" + tab.sessionId;
+  const browserSession = session.fromPartition(partition);
+
+  browserSession.setPermissionRequestHandler((_contents, _permission, callback) => {
+    callback(false);
+  });
+  browserSession.setPermissionCheckHandler(() => false);
+
+  const view = new WebContentsView({
+    webPreferences: {
+      session: browserSession,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      allowRunningInsecureContent: false
+    }
+  });
+
+  tab.view = view;
+
+  const contents = view.webContents;
+  contents.setWindowOpenHandler(({ url }) => {
+    if (url === "about:blank") {
+      openTabInSession(tab.sessionId, "", tab.sessionName, tab.sessionDescription, tab.sessionColor);
+    } else if (isAllowedPageUrl(url)) {
+      openTabInSession(tab.sessionId, url, tab.sessionName, tab.sessionDescription, tab.sessionColor);
+    } else {
+      try {
+        const parsed = new URL(url);
+        if (parsed.protocol === "mailto:" || parsed.protocol === "tel:") {
+          void shell.openExternal(url);
+        }
+      } catch {
+        // Unsupported popup schemes are ignored.
+      }
+    }
+
+    return { action: "deny" };
+  });
+
+  contents.on("will-navigate", safePageNavigation);
+
+  contents.on("did-start-loading", () => {
+    tab.isLoading = true;
+    tab.errorMessage = "";
+    publishState();
+  });
+
+  contents.on("did-stop-loading", () => {
+    tab.isLoading = false;
+    tab.canGoBack = contents.canGoBack();
+    tab.canGoForward = contents.canGoForward();
+    if (!contents.isDestroyed()) {
+      const currentUrl = contents.getURL();
+      if (isAllowedPageUrl(currentUrl)) {
+        tab.url = currentUrl;
+      }
+    }
+    scheduleStateSave();
+    publishState();
+  });
+
+  contents.on("page-title-updated", (event, title) => {
+    event.preventDefault();
+    tab.title = String(title || "Новая вкладка").slice(0, 120);
+    publishState();
+    scheduleStateSave();
+  });
+
+  contents.on("did-navigate", (_event, navigationUrl) => {
+    if (isAllowedPageUrl(navigationUrl)) {
+      tab.url = navigationUrl;
+    }
+    tab.canGoBack = contents.canGoBack();
+    tab.canGoForward = contents.canGoForward();
+    publishState();
+    scheduleStateSave();
+  });
+
+  contents.on("did-navigate-in-page", (_event, navigationUrl) => {
+    if (isAllowedPageUrl(navigationUrl)) {
+      tab.url = navigationUrl;
+    }
+    tab.canGoBack = contents.canGoBack();
+    tab.canGoForward = contents.canGoForward();
+    publishState();
+    scheduleStateSave();
+  });
+
+  contents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    if (isMainFrame && errorCode !== -3) {
+      tab.isLoading = false;
+      tab.errorMessage = "Не удалось открыть страницу: " + errorDescription;
+      tab.url = isAllowedPageUrl(validatedURL) ? validatedURL : tab.url;
+      publishState();
+    }
+  });
+
+  contents.on("render-process-gone", (_event, details) => {
+    tab.isLoading = false;
+    tab.isCrashed = true;
+    tab.errorMessage = "Страница аварийно завершилась. Нажмите «Обновить», чтобы восстановить её.";
+    console.error("A page renderer exited:", details.reason, details.exitCode);
+    publishState();
+  });
+
+  contents.on("destroyed", () => {
+    if (tab.view === view) {
+      tab.view = undefined;
+      tab.hasLoadedUrl = false;
+    }
+  });
+
+  return view;
+}
+
+function detachActivePageView(): void {
+  if (!mainWindow || mainWindow.isDestroyed() || !activeAttachedTabId) {
+    activeAttachedTabId = null;
+    return;
+  }
+
+  const previous = getTab(activeAttachedTabId);
+  if (previous?.view) {
+    mainWindow.contentView.removeChildView(previous.view);
+  }
+
+  activeAttachedTabId = null;
+}
+
+function layoutViews(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    return;
+  }
+
+  const bounds = mainWindow.getContentBounds();
+
+  if (chromeView) {
+    chromeView.setBounds({
+      x: 0,
+      y: 0,
+      width: bounds.width,
+      height: bounds.height
+    });
+  }
+
+  const active = getActiveTab();
+  if (active?.view && activeAttachedTabId === active.id) {
+    active.view.setBounds({
+      x: 0,
+      y: HEADER_HEIGHT,
+      width: bounds.width,
+      height: Math.max(0, bounds.height - HEADER_HEIGHT)
+    });
+  }
+}
+
+function loadTabUrl(tab: TabRecord): void {
+  if (!tab.url) {
+    return;
+  }
+
+  const view = createPageView(tab);
+  tab.hasLoadedUrl = true;
+  tab.isCrashed = false;
+
+  void view.webContents.loadURL(tab.url).catch((error: unknown) => {
+    tab.isLoading = false;
+    tab.errorMessage = "Не удалось открыть страницу: " +
+      (error instanceof Error ? error.message : String(error));
+    publishState();
+  });
+}
+
+function activateTab(tabId: string): void {
+  const next = getTab(tabId);
+  if (!next) {
+    return;
+  }
+
+  detachActivePageView();
+  activeTabId = next.id;
+
+  if (next.url) {
+    const view = createPageView(next);
+    mainWindow?.contentView.addChildView(view);
+    activeAttachedTabId = next.id;
+    layoutViews();
+
+    if (!next.hasLoadedUrl || next.isCrashed) {
+      if (next.isCrashed) {
+        destroyTabView(next);
+        const replacement = createPageView(next);
+        mainWindow?.contentView.addChildView(replacement);
+        activeAttachedTabId = next.id;
+        layoutViews();
+      }
+      loadTabUrl(next);
+    }
+  } else {
+    layoutViews();
+  }
+
+  scheduleStateSave();
+  publishState();
+}
+
+function destroyTabView(tab: TabRecord): void {
+  if (!tab.view) {
+    return;
+  }
+
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.contentView.removeChildView(tab.view);
+  }
+
+  if (!tab.view.webContents.isDestroyed()) {
+    tab.view.webContents.close();
+  }
+
+  tab.view = undefined;
+  tab.hasLoadedUrl = false;
+  tab.isCrashed = false;
+  if (activeAttachedTabId === tab.id) {
+    activeAttachedTabId = null;
+  }
+}
+
+function openTabInSession(
+  sessionId: string,
+  url: string,
+  sessionName: string,
+  sessionDescription: string,
+  sessionColor: string
+): void {
+  if (tabs.length >= MAX_TABS) {
+    return;
+  }
+
+  const tab = createTabRecord(sessionId, sessionName, url, sessionDescription, sessionColor);
+  tabs.push(tab);
+  activateTab(tab.id);
+}
+
+function createNewTab(): void {
+  if (tabs.length >= MAX_TABS) {
+    throw new Error("Достигнут предел открытых вкладок (" + MAX_TABS + ").");
+  }
+
+  const tab = createTabRecord();
+  tabs.push(tab);
+  activateTab(tab.id);
+}
+
+function closeTab(tabId: string): void {
+  const index = tabs.findIndex((tab) => tab.id === tabId);
+  if (index < 0) {
+    return;
+  }
+
+  const [removed] = tabs.splice(index, 1);
+  if (removed) {
+    destroyTabView(removed);
+  }
+
+  if (tabs.length === 0) {
+    const replacement = createTabRecord();
+    tabs.push(replacement);
+    activeTabId = replacement.id;
+  } else if (activeTabId === tabId) {
+    const next = tabs[Math.min(index, tabs.length - 1)];
+    activeTabId = next.id;
+  }
+
+  activateTab(activeTabId);
+}
+
+function navigateTab(tabId: string, input: string): void {
+  const tab = getTab(tabId);
+  if (!tab) {
+    return;
+  }
+
+  const url = normalizeNavigationInput(input);
+  tab.url = url;
+  tab.title = new URL(url).hostname;
+  tab.errorMessage = "";
+  tab.canGoBack = false;
+  tab.canGoForward = false;
+
+  if (tab.view && tab.isCrashed) {
+    destroyTabView(tab);
+  }
+
+  if (tabId === activeTabId) {
+    const view = createPageView(tab);
+    if (activeAttachedTabId !== tabId) {
+      detachActivePageView();
+      mainWindow?.contentView.addChildView(view);
+      activeAttachedTabId = tabId;
+      layoutViews();
+    }
+
+    tab.hasLoadedUrl = true;
+    void view.webContents.loadURL(url).catch((error: unknown) => {
+      tab.isLoading = false;
+      tab.errorMessage = "Не удалось открыть страницу: " +
+        (error instanceof Error ? error.message : String(error));
+      publishState();
+    });
+  } else {
+    tab.hasLoadedUrl = false;
+  }
+
+  scheduleStateSave();
+  publishState();
+}
+
+function reloadTab(tabId: string): void {
+  const tab = getTab(tabId);
+  if (!tab || !tab.url || tabId !== activeTabId) {
+    return;
+  }
+
+  if (tab.isCrashed || !tab.view || tab.view.webContents.isDestroyed()) {
+    destroyTabView(tab);
+    const view = createPageView(tab);
+    mainWindow?.contentView.addChildView(view);
+    activeAttachedTabId = tab.id;
+    layoutViews();
+    loadTabUrl(tab);
+    return;
+  }
+
+  tab.errorMessage = "";
+  tab.view.webContents.reload();
+}
+
+function updateSession(tabId: string, details: SessionDetails): void {
+  const selected = getTab(tabId);
+  if (!selected) {
+    return;
+  }
+
+  const name = String(details.sessionName || "").trim().slice(0, 48) || "Аккаунт";
+  const description = String(details.sessionDescription || "").slice(0, 200);
+  const proposedColor = String(details.sessionColor || "");
+  const color = /^#[0-9a-f]{6}$/i.test(proposedColor)
+    ? proposedColor
+    : SESSION_COLORS[0];
+
+  for (const tab of tabs) {
+    if (tab.sessionId === selected.sessionId) {
+      tab.sessionName = name;
+      tab.sessionDescription = description;
+      tab.sessionColor = color;
+    }
+  }
+
+  scheduleStateSave();
+  publishState();
+}
+
+function assertTrustedUi(event: IpcMainInvokeEvent): void {
+  if (!chromeView || event.sender.id !== chromeView.webContents.id) {
+    throw new Error("Недоверенный источник IPC-запроса.");
+  }
+}
+
+function registerIpcHandlers(): void {
+  ipcMain.handle("browser:get-state", (event) => {
+    assertTrustedUi(event);
+    return toSnapshot();
+  });
+
+  ipcMain.handle("browser:create-tab", (event) => {
+    assertTrustedUi(event);
+    createNewTab();
+  });
+
+  ipcMain.handle("browser:select-tab", (event, tabId: string) => {
+    assertTrustedUi(event);
+    if (typeof tabId === "string") {
+      activateTab(tabId);
+    }
+  });
+
+  ipcMain.handle("browser:close-tab", (event, tabId: string) => {
+    assertTrustedUi(event);
+    if (typeof tabId === "string") {
+      closeTab(tabId);
+    }
+  });
+
+  ipcMain.handle("browser:navigate", (event, tabId: string, value: string) => {
+    assertTrustedUi(event);
+    if (typeof tabId === "string" && typeof value === "string") {
+      navigateTab(tabId, value);
+    }
+  });
+
+  ipcMain.handle("browser:back", (event, tabId: string) => {
+    assertTrustedUi(event);
+    const tab = getTab(tabId);
+    if (tab?.view && tabId === activeTabId && tab.view.webContents.canGoBack()) {
+      tab.view.webContents.goBack();
+    }
+  });
+
+  ipcMain.handle("browser:forward", (event, tabId: string) => {
+    assertTrustedUi(event);
+    const tab = getTab(tabId);
+    if (tab?.view && tabId === activeTabId && tab.view.webContents.canGoForward()) {
+      tab.view.webContents.goForward();
+    }
+  });
+
+  ipcMain.handle("browser:reload", (event, tabId: string) => {
+    assertTrustedUi(event);
+    if (typeof tabId === "string") {
+      reloadTab(tabId);
+    }
+  });
+
+  ipcMain.handle("browser:update-session", (
+    event,
+    tabId: string,
+    details: SessionDetails
+  ) => {
+    assertTrustedUi(event);
+    if (typeof tabId === "string" && details && typeof details === "object") {
+      updateSession(tabId, details);
+    }
+  });
+}
+
+function disposeAllViews(): void {
+  for (const tab of tabs) {
+    if (tab.view && !tab.view.webContents.isDestroyed()) {
+      tab.view.webContents.close();
+    }
+    tab.view = undefined;
+  }
+
+  if (chromeView && !chromeView.webContents.isDestroyed()) {
+    chromeView.webContents.close();
+  }
+}
+
+function createMainWindow(): void {
+  mainWindow = new BaseWindow({
+    width: 1360,
+    height: 900,
+    minWidth: 760,
+    minHeight: 560,
+    title: "AI Browser",
+    backgroundColor: "#f4f6fa"
+  });
+
+  chromeView = new WebContentsView({
+    webPreferences: {
+      preload: preloadPath,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true
+    }
+  });
+
+  mainWindow.contentView.addChildView(chromeView);
+  registerIpcHandlers();
+
+  chromeView.webContents.on("did-finish-load", () => {
+    publishState();
+    layoutViews();
+  });
+
+  chromeView.webContents.on("will-navigate", (event, url) => {
+    if (process.env.ELECTRON_RENDERER_URL && url.startsWith(process.env.ELECTRON_RENDERER_URL)) {
+      return;
+    }
+    if (!app.isPackaged && url.startsWith("http://localhost:")) {
+      return;
+    }
+    if (url.startsWith("file://")) {
+      return;
+    }
+    event.preventDefault();
+  });
+
+  if (process.env.ELECTRON_RENDERER_URL) {
+    void chromeView.webContents.loadURL(process.env.ELECTRON_RENDERER_URL);
+  } else {
+    void chromeView.webContents.loadFile(rendererPath);
+  }
+
+  mainWindow.on("resize", layoutViews);
+  mainWindow.on("closed", () => {
+    writeStateNow();
+    disposeAllViews();
+    mainWindow = null;
+    chromeView = null;
+    activeAttachedTabId = null;
+  });
+
+  activateTab(activeTabId);
+}
+
+app.setName("AI Browser");
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+
+  app.whenReady().then(() => {
+    if (storageError) {
+      dialog.showErrorBox(
+        "AI Browser не может сохранить данные",
+        "Не удалось подготовить переносимую папку данных рядом с приложением.\n\n" +
+          storageError +
+          "\n\nПереместите AI Browser в папку, доступную для записи, и запустите снова."
+      );
+      app.quit();
+      return;
+    }
+
+    const saved = loadSavedState();
+    if (saved) {
+      tabs = saved.tabs.map((tab) => ({
+        ...tab,
+        view: undefined,
+        hasLoadedUrl: false,
+        isCrashed: false
+      }));
+      activeTabId = saved.activeTabId;
+    } else {
+      const firstTab = createTabRecord();
+      tabs = [firstTab];
+      activeTabId = firstTab.id;
+      scheduleStateSave();
+    }
+
+    createMainWindow();
+    app.on("activate", () => {
+      if (BaseWindow.getAllWindows().length === 0) {
+        createMainWindow();
+      }
+    });
+  });
+}
+
+app.on("before-quit", () => {
+  writeStateNow();
+  disposeAllViews();
+});
+
+app.on("window-all-closed", () => {
+  app.quit();
+});

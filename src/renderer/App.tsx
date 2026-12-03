@@ -1,0 +1,419 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { FormEvent, KeyboardEvent } from "react";
+import type { BrowserSnapshot, BrowserTab, SessionDetails } from "../shared/types";
+import { MAX_TABS, SESSION_COLORS } from "../shared/types";
+
+const EMPTY_STATE: BrowserSnapshot = {
+  tabs: [],
+  activeTabId: ""
+};
+
+function App() {
+  const [snapshot, setSnapshot] = useState<BrowserSnapshot>(EMPTY_STATE);
+  const [address, setAddress] = useState("");
+  const [tabSearch, setTabSearch] = useState("");
+  const [sessionEditorOpen, setSessionEditorOpen] = useState(false);
+  const [sessionDraft, setSessionDraft] = useState<SessionDetails>({
+    sessionName: "",
+    sessionDescription: "",
+    sessionColor: SESSION_COLORS[0]
+  });
+  const [operationError, setOperationError] = useState("");
+  const addressRef = useRef<HTMLInputElement>(null);
+
+  const activeTab = snapshot.tabs.find((tab) => tab.id === snapshot.activeTabId);
+
+  const visibleTabs = useMemo(() => {
+    const query = tabSearch.trim().toLocaleLowerCase();
+    if (!query) {
+      return snapshot.tabs;
+    }
+
+    return snapshot.tabs.filter((tab) => {
+      const searchable = [
+        tab.title,
+        tab.url,
+        tab.sessionName,
+        tab.sessionDescription
+      ].join(" ").toLocaleLowerCase();
+
+      return searchable.includes(query);
+    });
+  }, [snapshot.tabs, tabSearch]);
+
+  useEffect(() => {
+    let mounted = true;
+
+    void window.browser.getState()
+      .then((state) => {
+        if (mounted) {
+          setSnapshot(state);
+        }
+      })
+      .catch((error: unknown) => {
+        setOperationError(error instanceof Error ? error.message : String(error));
+      });
+
+    const unsubscribe = window.browser.onStateChanged((state) => {
+      if (mounted) {
+        setSnapshot(state);
+      }
+    });
+
+    return () => {
+      mounted = false;
+      unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
+    setAddress(activeTab?.url || "");
+    document.title = activeTab
+      ? (activeTab.title + " — AI Browser")
+      : "AI Browser";
+  }, [activeTab?.id, activeTab?.url, activeTab?.title]);
+
+  useEffect(() => {
+    function handleShortcuts(event: globalThis.KeyboardEvent) {
+      const target = event.target as HTMLElement | null;
+      const isTyping = target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        Boolean(target?.isContentEditable);
+
+      if (event.ctrlKey && event.key.toLowerCase() === "l") {
+        event.preventDefault();
+        addressRef.current?.focus();
+        addressRef.current?.select();
+        return;
+      }
+
+      if (event.ctrlKey && event.key.toLowerCase() === "t") {
+        event.preventDefault();
+        void runOperation(() => window.browser.createTab());
+        return;
+      }
+
+      if (event.ctrlKey && event.key.toLowerCase() === "w") {
+        event.preventDefault();
+        if (activeTab) {
+          void runOperation(() => window.browser.closeTab(activeTab.id));
+        }
+        return;
+      }
+
+      if (!isTyping && event.altKey && event.key === "ArrowLeft" && activeTab) {
+        event.preventDefault();
+        void runOperation(() => window.browser.goBack(activeTab.id));
+      }
+
+      if (!isTyping && event.altKey && event.key === "ArrowRight" && activeTab) {
+        event.preventDefault();
+        void runOperation(() => window.browser.goForward(activeTab.id));
+      }
+
+      if (event.ctrlKey && event.key.toLowerCase() === "r" && activeTab) {
+        event.preventDefault();
+        void runOperation(() => window.browser.reload(activeTab.id));
+      }
+    }
+
+    window.addEventListener("keydown", handleShortcuts);
+    return () => window.removeEventListener("keydown", handleShortcuts);
+  }, [activeTab]);
+
+  async function runOperation(operation: () => Promise<void>) {
+    setOperationError("");
+    try {
+      await operation();
+    } catch (error) {
+      setOperationError(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  function submitAddress(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!activeTab) {
+      return;
+    }
+
+    void runOperation(() => window.browser.navigate(activeTab.id, address));
+  }
+
+  function editSession(tab: BrowserTab) {
+    setSessionDraft({
+      sessionName: tab.sessionName,
+      sessionDescription: tab.sessionDescription,
+      sessionColor: tab.sessionColor
+    });
+    setSessionEditorOpen(true);
+  }
+
+  function submitSession(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!activeTab) {
+      return;
+    }
+
+    void runOperation(async () => {
+      await window.browser.updateSession(activeTab.id, sessionDraft);
+      setSessionEditorOpen(false);
+    });
+  }
+
+  function handleAddressKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.key === "Escape") {
+      setAddress(activeTab?.url || "");
+      addressRef.current?.blur();
+    }
+  }
+
+  return (
+    <div className="app-shell">
+      <header className="browser-header">
+        <div className="tab-strip">
+          <div className="brand">
+            <span className="brand-mark">AI</span>
+            <span className="brand-name">AI Browser</span>
+          </div>
+
+          <div className="tabs-list" role="tablist" aria-label="Открытые вкладки">
+            {visibleTabs.map((tab) => (
+              <div
+                className={"tab-item" + (tab.id === activeTab?.id ? " active" : "")}
+                key={tab.id}
+                role="presentation"
+              >
+                <button
+                  className="tab-select"
+                  type="button"
+                  role="tab"
+                  aria-selected={tab.id === activeTab?.id}
+                  title={tab.sessionDescription || tab.sessionName}
+                  onClick={() => void runOperation(() => window.browser.selectTab(tab.id))}
+                >
+                  <span
+                    className="session-dot"
+                    style={{ backgroundColor: tab.sessionColor }}
+                  />
+                  <span className="tab-labels">
+                    <span className="tab-title">{tab.title || "Новая вкладка"}</span>
+                    <span className="tab-session">{tab.sessionName}</span>
+                  </span>
+                </button>
+                <button
+                  className="tab-close"
+                  type="button"
+                  aria-label="Закрыть вкладку"
+                  title="Закрыть вкладку"
+                  onClick={() => void runOperation(() => window.browser.closeTab(tab.id))}
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+          </div>
+
+          <button
+            className="new-tab-button"
+            type="button"
+            onClick={() => void runOperation(() => window.browser.createTab())}
+            disabled={snapshot.tabs.length >= MAX_TABS}
+            title="Новая вкладка (Ctrl+T)"
+            aria-label="Новая вкладка"
+          >
+            +
+          </button>
+
+          <input
+            className="tab-search"
+            type="search"
+            value={tabSearch}
+            onChange={(event) => setTabSearch(event.target.value)}
+            placeholder="Найти вкладку или аккаунт"
+            aria-label="Поиск вкладок и аккаунтов"
+          />
+        </div>
+
+        <div className="navigation-bar">
+          <button
+            className="nav-button"
+            type="button"
+            disabled={!activeTab?.canGoBack}
+            onClick={() => activeTab && void runOperation(() => window.browser.goBack(activeTab.id))}
+            title="Назад"
+            aria-label="Назад"
+          >
+            ←
+          </button>
+          <button
+            className="nav-button"
+            type="button"
+            disabled={!activeTab?.canGoForward}
+            onClick={() => activeTab && void runOperation(() => window.browser.goForward(activeTab.id))}
+            title="Вперёд"
+            aria-label="Вперёд"
+          >
+            →
+          </button>
+          <button
+            className="nav-button"
+            type="button"
+            disabled={!activeTab?.url}
+            onClick={() => activeTab && void runOperation(() => window.browser.reload(activeTab.id))}
+            title="Обновить"
+            aria-label="Обновить"
+          >
+            ↻
+          </button>
+
+          <form className="address-form" onSubmit={submitAddress}>
+            <span className="address-lock" aria-hidden="true">⌕</span>
+            <input
+              ref={addressRef}
+              className="address-input"
+              type="text"
+              value={address}
+              onChange={(event) => setAddress(event.target.value)}
+              onKeyDown={handleAddressKeyDown}
+              placeholder="Введите адрес сайта или поисковый запрос"
+              spellCheck={false}
+              aria-label="Адрес сайта или поисковый запрос"
+            />
+            {activeTab?.isLoading ? <span className="loading-indicator" /> : null}
+            <button className="go-button" type="submit">Перейти</button>
+          </form>
+
+          <button
+            className="session-settings-button"
+            type="button"
+            disabled={!activeTab}
+            onClick={() => activeTab && editSession(activeTab)}
+            title="Настройки текущего аккаунта"
+          >
+            Аккаунт
+          </button>
+        </div>
+      </header>
+
+      {!activeTab?.url ? (
+        <main className="welcome-screen">
+          <div className="welcome-content">
+            <div className="welcome-mark">AI</div>
+            <h1>AI Browser</h1>
+            <p>Введите адрес сайта или поисковый запрос в адресную строку.</p>
+            <div className="welcome-note">
+              Каждая новая вкладка создаёт отдельную постоянную сессию браузера.
+            </div>
+          </div>
+        </main>
+      ) : null}
+
+      {activeTab?.errorMessage || operationError ? (
+        <div className="status-message" role="status">
+          <span>{operationError || activeTab?.errorMessage}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setOperationError("");
+              if (activeTab) {
+                void runOperation(() => window.browser.reload(activeTab.id));
+              }
+            }}
+          >
+            Повторить
+          </button>
+          <button
+            className="status-dismiss"
+            type="button"
+            onClick={() => setOperationError("")}
+            aria-label="Скрыть сообщение"
+          >
+            ×
+          </button>
+        </div>
+      ) : null}
+
+      {sessionEditorOpen && activeTab ? (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) {
+              setSessionEditorOpen(false);
+            }
+          }}
+        >
+          <form className="session-dialog" onSubmit={submitSession}>
+            <div className="dialog-heading">
+              <div>
+                <h2>Настройки аккаунта</h2>
+                <p>Название и цвет будут общими для вкладок этой сессии.</p>
+              </div>
+              <button
+                className="dialog-close"
+                type="button"
+                onClick={() => setSessionEditorOpen(false)}
+                aria-label="Закрыть"
+              >
+                ×
+              </button>
+            </div>
+
+            <label className="field-label">
+              Название
+              <input
+                autoFocus
+                maxLength={48}
+                value={sessionDraft.sessionName}
+                onChange={(event) => setSessionDraft({
+                  ...sessionDraft,
+                  sessionName: event.target.value
+                })}
+              />
+            </label>
+
+            <label className="field-label">
+              Описание
+              <textarea
+                rows={3}
+                maxLength={200}
+                value={sessionDraft.sessionDescription}
+                onChange={(event) => setSessionDraft({
+                  ...sessionDraft,
+                  sessionDescription: event.target.value
+                })}
+                placeholder="Например: рабочий аккаунт"
+              />
+            </label>
+
+            <div className="field-label">
+              Цвет аккаунта
+              <div className="color-options">
+                {SESSION_COLORS.map((color) => (
+                  <button
+                    className={"color-option" + (sessionDraft.sessionColor === color ? " selected" : "")}
+                    type="button"
+                    key={color}
+                    style={{ backgroundColor: color }}
+                    aria-label={"Выбрать цвет " + color}
+                    aria-pressed={sessionDraft.sessionColor === color}
+                    onClick={() => setSessionDraft({ ...sessionDraft, sessionColor: color })}
+                  />
+                ))}
+              </div>
+            </div>
+
+            <div className="dialog-actions">
+              <button className="secondary-button" type="button" onClick={() => setSessionEditorOpen(false)}>
+                Отмена
+              </button>
+              <button className="primary-button" type="submit">Сохранить</button>
+            </div>
+          </form>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export default App;

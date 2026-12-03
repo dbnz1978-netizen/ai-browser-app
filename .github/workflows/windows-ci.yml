@@ -1,0 +1,80 @@
+name: Windows CI
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/**"
+      - "src/**"
+      - "package.json"
+      - "project.json"
+      - "VERSION"
+      - "electron.vite.config.ts"
+      - "tsconfig.json"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/**"
+      - "src/**"
+      - "package.json"
+      - "project.json"
+      - "VERSION"
+      - "electron.vite.config.ts"
+      - "tsconfig.json"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Test and package Windows x64
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js LTS
+        uses: actions/setup-node@v6
+        with:
+          node-version: "26"
+
+      - name: Verify project versions
+        shell: pwsh
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          $project = Get-Content project.json -Raw | ConvertFrom-Json
+          $package = Get-Content package.json -Raw | ConvertFrom-Json
+          if ($version -ne $project.version -or $version -ne $package.version) {
+            throw "VERSION, project.json and package.json versions must match."
+          }
+          if ($version -notmatch '^\d+\.\d+\.\d+$') {
+            throw "VERSION must use X.Y.Z format."
+          }
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Type check
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Build renderer and Electron processes
+        run: npm run build
+
+      - name: Package portable Windows x64 ZIP
+        run: npm run package:win
+
+      - name: Upload Windows build
+        uses: actions/upload-artifact@v4
+        with:
+          name: AI-Browser-Windows-x64
+          path: release/*.zip
+          if-no-files-found: error
+          retention-days: 7

@@ -1,0 +1,7 @@
+{
+  "name": "ai-browser-app",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Portable Chromium-based browser with independent persistent account sessions",
+  "platform": "win32-x64"
+}

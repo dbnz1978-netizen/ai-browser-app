@@ -1,0 +1,14 @@
+node_modules/
+out/
+release/
+dist/
+.local-data/
+data/
+coverage/
+*.log
+*.tmp
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db

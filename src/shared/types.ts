@@ -1,0 +1,50 @@
+export interface BrowserTab {
+  id: string;
+  sessionId: string;
+  sessionName: string;
+  sessionDescription: string;
+  sessionColor: string;
+  title: string;
+  url: string;
+  isLoading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  errorMessage: string;
+}
+
+export interface BrowserSnapshot {
+  tabs: BrowserTab[];
+  activeTabId: string;
+}
+
+export interface SessionDetails {
+  sessionName: string;
+  sessionDescription: string;
+  sessionColor: string;
+}
+
+export interface BrowserApi {
+  getState(): Promise<BrowserSnapshot>;
+  createTab(): Promise<void>;
+  selectTab(tabId: string): Promise<void>;
+  closeTab(tabId: string): Promise<void>;
+  navigate(tabId: string, value: string): Promise<void>;
+  goBack(tabId: string): Promise<void>;
+  goForward(tabId: string): Promise<void>;
+  reload(tabId: string): Promise<void>;
+  updateSession(tabId: string, details: SessionDetails): Promise<void>;
+  onStateChanged(callback: (snapshot: BrowserSnapshot) => void): () => void;
+}
+
+export const BROWSER_STATE_SCHEMA = "ai-browser-state/v1";
+export const MAX_TABS = 50;
+export const HEADER_HEIGHT = 112;
+
+export const SESSION_COLORS = [
+  "#4f72d8",
+  "#0f9f8f",
+  "#b66ad5",
+  "#cf8742",
+  "#d15f78",
+  "#64748b"
+] as const;
