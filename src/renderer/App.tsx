@@ -187,50 +187,73 @@ function App() {
             <span className="brand-name">AI Browser</span>
           </div>
 
-          <div className="tabs-list" role="tablist" aria-label="Открытые вкладки">
-            {visibleTabs.map((tab) => (
-              <div
-                className={"tab-item" + (tab.id === activeTab?.id ? " active" : "")}
-                key={tab.id}
-                role="presentation"
-              >
+          {sessionListOpen ? (
+            <div className="session-quick-list" aria-label="Сохранённые аккаунты">
+              {visibleSessions.map((account) => (
                 <button
-                  className="tab-select"
+                  className={"session-chip" + (account.id === activeTab?.sessionId ? " active" : "")}
                   type="button"
-                  role="tab"
-                  aria-selected={tab.id === activeTab?.id}
-                  title={tab.sessionDescription || tab.sessionName}
-                  onClick={() => void runOperation(() => window.browser.selectTab(tab.id))}
+                  key={account.id}
+                  title={account.description || account.name}
+                  onClick={() => {
+                    setSessionListOpen(false);
+                    void runOperation(() => window.browser.openSessionTab(account.id));
+                  }}
                 >
-                  <span
-                    className="session-dot"
-                    style={{ backgroundColor: tab.sessionColor }}
-                  />
-                  <span className="tab-labels">
-                    <span className="tab-title">{tab.title || "Новая вкладка"}</span>
-                    <span className="tab-session">{tab.sessionName}</span>
-                  </span>
+                  <span className="session-chip-dot" style={{ backgroundColor: account.color }} />
+                  <span className="session-chip-label">{account.name}</span>
                 </button>
-                <button
-                  className="tab-close"
-                  type="button"
-                  aria-label="Закрыть вкладку"
-                  title="Закрыть вкладку"
-                  onClick={() => void runOperation(() => window.browser.closeTab(tab.id))}
+              ))}
+              {visibleSessions.length === 0 ? (
+                <span className="session-quick-empty">Аккаунты не найдены</span>
+              ) : null}
+            </div>
+          ) : (
+            <div className="tabs-list" role="tablist" aria-label="Открытые вкладки">
+              {visibleTabs.map((tab) => (
+                <div
+                  className={"tab-item" + (tab.id === activeTab?.id ? " active" : "")}
+                  key={tab.id}
+                  role="presentation"
                 >
-                  ×
-                </button>
-              </div>
-            ))}
-          </div>
+                  <button
+                    className="tab-select"
+                    type="button"
+                    role="tab"
+                    aria-selected={tab.id === activeTab?.id}
+                    title={tab.sessionDescription || tab.sessionName}
+                    onClick={() => void runOperation(() => window.browser.selectTab(tab.id))}
+                  >
+                    <span
+                      className="session-dot"
+                      style={{ backgroundColor: tab.sessionColor }}
+                    />
+                    <span className="tab-labels">
+                      <span className="tab-title">{tab.title || "Новая вкладка"}</span>
+                      <span className="tab-session">{tab.sessionName}</span>
+                    </span>
+                  </button>
+                  <button
+                    className="tab-close"
+                    type="button"
+                    aria-label="Закрыть вкладку"
+                    title="Закрыть вкладку"
+                    onClick={() => void runOperation(() => window.browser.closeTab(tab.id))}
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
 
           <button
             className="new-tab-button"
             type="button"
             onClick={() => void runOperation(() => window.browser.createTab())}
             disabled={snapshot.tabs.length >= MAX_TABS}
-            title="Новая вкладка (Ctrl+T)"
-            aria-label="Новая вкладка"
+            title="Новый аккаунт / вкладка (Ctrl+T)"
+            aria-label="Новый аккаунт и вкладка"
           >
             +
           </button>
@@ -240,9 +263,10 @@ function App() {
             type="button"
             onClick={() => setSessionListOpen((open) => !open)}
             aria-expanded={sessionListOpen}
-            aria-label="Сохранённые аккаунты"
+            aria-label={sessionListOpen ? "Показать вкладки" : "Показать сохранённые аккаунты"}
+            title={sessionListOpen ? "Показать вкладки" : "Показать сохранённые аккаунты"}
           >
-            Аккаунты <span>{snapshot.sessions.length}</span>
+            {sessionListOpen ? "Вкладки" : "Аккаунты"} <span>{snapshot.sessions.length}</span>
           </button>
 
           <input
@@ -255,34 +279,6 @@ function App() {
           />
         </div>
 
-        {sessionListOpen ? (
-          <div className="session-popover" role="dialog" aria-label="Сохранённые аккаунты">
-            <div className="session-popover-heading">
-              <strong>Сохранённые аккаунты</strong>
-              <span>Откройте новую вкладку в нужной сессии</span>
-            </div>
-            {visibleSessions.length > 0 ? visibleSessions.map((account) => (
-              <button
-                className="session-entry"
-                type="button"
-                key={account.id}
-                onClick={() => {
-                  setSessionListOpen(false);
-                  void runOperation(() => window.browser.openSessionTab(account.id));
-                }}
-              >
-                <span className="session-entry-dot" style={{ backgroundColor: account.color }} />
-                <span className="session-entry-text">
-                  <strong>{account.name}</strong>
-                  <small>{account.description || "Сохранённая сессия"}</small>
-                </span>
-                <span className="session-entry-open">Открыть</span>
-              </button>
-            )) : (
-              <div className="session-empty">Ничего не найдено</div>
-            )}
-          </div>
-        ) : null}
 
         <div className="navigation-bar">
           <button
