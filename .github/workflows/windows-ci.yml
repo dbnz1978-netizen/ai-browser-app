@@ -69,7 +69,10 @@ jobs:
       - name: Package portable Windows x64 ZIP
         run: npm run package:win
 
-      - name: Upload Windows build
+      - name: Upload Windows build (optional CI convenience artifact)
+        # GitHub Actions artifact storage is limited and can be full. The Windows ZIP
+        # has already been packaged and validated before this optional upload.
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: AI-Browser-Windows-x64
