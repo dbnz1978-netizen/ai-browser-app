@@ -49,7 +49,7 @@ npm run build
 npm run package:win
 ```
 
-Готовый переносной ZIP Windows x64 появится в папке `release/`.
+Команда `npm run package:win` сама выполняет production-сборку перед упаковкой. Готовый переносной ZIP Windows x64 появится в папке `release/`.
 
 ## Переносимые пользовательские данные
 

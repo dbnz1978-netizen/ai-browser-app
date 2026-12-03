@@ -8,6 +8,7 @@ on:
       - ".github/workflows/**"
       - "src/**"
       - "package.json"
+      - "package-lock.json"
       - "project.json"
       - "VERSION"
       - "electron.vite.config.ts"
@@ -65,9 +66,6 @@ jobs:
       - name: Unit tests
         run: npm test
 
-      - name: Build renderer and Electron processes
-        run: npm run build
-
       - name: Package portable Windows x64 ZIP
         run: npm run package:win
 
@@ -75,6 +73,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: AI-Browser-Windows-x64
-          path: release/*.zip
+          path: |
+            release/*.zip
+            package-lock.json
           if-no-files-found: error
           retention-days: 7
