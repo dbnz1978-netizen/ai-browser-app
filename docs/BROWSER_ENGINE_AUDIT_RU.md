@@ -154,3 +154,25 @@ CEF поддерживает отдельные RequestContext с собстве
 - CEF: актуальные ветки и сборка — https://github.com/chromiumembedded/cef/blob/master/docs/branches_and_building.md
 - CEF: отдельные RequestContext — https://cef-builds.spotifycdn.com/docs/156.0/structcef__request__context__settings__t.html
 - Chromium: сборка под Windows — https://chromium.googlesource.com/chromium/src/+/main/docs/windows_build_instructions.md
+
+
+## 7. Уточнение по CEF Runtime и требованию одного окна
+
+Проверка API и официального примера CEF выявила ограничение, важное для архитектуры вкладок:
+
+- Chrome Runtime в CEF использует Chrome browser UI слой, но несколько Chrome-style `CefBrowserView` нельзя разместить в одном `CefWindow`.
+- Alloy Runtime допускает несколько Alloy-style `CefBrowserView` в одном окне.
+- `CefBrowserView::CreateBrowserView` принимает собственный `CefRequestContext`. Поэтому вкладки в Alloy Runtime можно связать с разными постоянными RequestContext и разными каталогами профилей.
+- Всплывающие окна могут обрабатываться отдельными окнами с контекстом исходной вкладки.
+
+Для нашего ключевого требования — одно окно с несколькими вкладками и независимыми аккаунтами — выбран экспериментальный путь: **один CEF Alloy Runtime, собственный интерфейс AI Browser на CEF Views и отдельный постоянный RequestContext для каждой вкладки/сессии**.
+
+Это сохраняет Chromium-движок, изоляцию сессий и одно окно, не прибегая к подмене User-Agent или браузерных отпечатков. При этом CEF Alloy нельзя называть эквивалентом полного Chrome browser UI: необходимые функции браузера должны быть реализованы и проверены в приложении.
+
+## 8. Текущий статус прототипа
+
+- Официальная Windows x64 CEF distribution успешно конфигурируется и компилируется в GitHub Actions.
+- Подготовлен нативный Windows entry point с CEF sandbox initialization и расположением профилей/логов рядом с исполняемым файлом.
+- Подготовлен экспериментальный host с одним окном, двумя вкладками и двумя отдельными persistent RequestContext.
+- Этот код пока не является готовым пользовательским браузером: требуется успешная компиляция host-кода, проверка запуска, раздельной авторизации, popup/OAuth, разрешений, файловых диалогов и устойчивости.
+- Существующие Electron-профили не импортируются автоматически. До отдельной проверки они должны оставаться нетронутыми.
