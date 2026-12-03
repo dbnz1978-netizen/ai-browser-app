@@ -69,15 +69,35 @@ jobs:
       - name: Package portable Windows x64 ZIP
         run: npm run package:win
 
+      - name: Verify portable Windows ZIP
+        shell: pwsh
+        run: |
+          $archives = @(Get-ChildItem -Path 'release/*.zip' -File)
+          if ($archives.Count -ne 1) {
+            throw "Expected exactly one portable Windows ZIP, found $($archives.Count)."
+          }
+          $archive = $archives[0]
+          if ($archive.Length -le 0) {
+            throw "Portable Windows ZIP is empty: $($archive.FullName)"
+          }
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive.FullName).Hash.ToLowerInvariant()
+          "### Portable Windows build" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "- File: `"$($archive.Name)`"" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "- Size: $($archive.Length) bytes" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "- SHA-256: `"$hash`"" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          Write-Host "Portable ZIP: $($archive.Name)"
+          Write-Host "Size: $($archive.Length) bytes"
+          Write-Host "SHA-256: $hash"
+
       - name: Upload Windows build (optional CI convenience artifact)
         # GitHub Actions artifact storage is limited and can be full. The Windows ZIP
-        # has already been packaged and validated before this optional upload.
+        # has already been packaged and verified before this optional upload.
         continue-on-error: true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: AI-Browser-Windows-x64
           path: |
             release/*.zip
             package-lock.json
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
