@@ -3,7 +3,7 @@ import {
   MAX_TABS,
   SESSION_COLORS
 } from "./types";
-import type { BrowserSnapshot, BrowserTab } from "./types";
+import type { BrowserSession, BrowserSnapshot, BrowserTab } from "./types";
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -35,6 +35,28 @@ function safeStoredUrl(value: unknown): string {
   return "";
 }
 
+function parseSession(value: unknown): BrowserSession | null {
+  if (!value || typeof value !== "object") {
+    return null;
+  }
+
+  const raw = value as Record<string, unknown>;
+  const id = typeof raw.id === "string" ? raw.id : "";
+  if (!UUID_PATTERN.test(id)) {
+    return null;
+  }
+
+  const proposedColor = typeof raw.color === "string" ? raw.color : "";
+  return {
+    id,
+    name: safeText(raw.name, "Аккаунт", 48),
+    description: typeof raw.description === "string"
+      ? raw.description.slice(0, 200)
+      : "",
+    color: COLOR_PATTERN.test(proposedColor) ? proposedColor : SESSION_COLORS[0]
+  };
+}
+
 export function parseBrowserState(value: unknown): BrowserSnapshot | null {
   if (!value || typeof value !== "object") {
     return null;
@@ -43,6 +65,21 @@ export function parseBrowserState(value: unknown): BrowserSnapshot | null {
   const document = value as Record<string, unknown>;
   if (document.schema !== BROWSER_STATE_SCHEMA || !Array.isArray(document.tabs)) {
     return null;
+  }
+
+  const sessions: BrowserSession[] = [];
+  const sessionsById = new Map<string, BrowserSession>();
+
+  // Read the persistent session registry first. Sessions remain available even
+  // when their last tab was closed.
+  if (Array.isArray(document.sessions)) {
+    for (const candidate of document.sessions) {
+      const session = parseSession(candidate);
+      if (session && !sessionsById.has(session.id)) {
+        sessions.push(session);
+        sessionsById.set(session.id, session);
+      }
+    }
   }
 
   const tabs: BrowserTab[] = [];
@@ -63,17 +100,30 @@ export function parseBrowserState(value: unknown): BrowserSnapshot | null {
 
     seenIds.add(id);
 
-    const proposedColor = typeof raw.sessionColor === "string" ? raw.sessionColor : "";
-    const color = COLOR_PATTERN.test(proposedColor) ? proposedColor : SESSION_COLORS[0];
+    let account = sessionsById.get(sessionId);
+
+    // Backward compatibility: older state files stored session metadata only
+    // inside tabs. Promote those records into the persistent session registry.
+    if (!account) {
+      const proposedColor = typeof raw.sessionColor === "string" ? raw.sessionColor : "";
+      account = {
+        id: sessionId,
+        name: safeText(raw.sessionName, "Аккаунт", 48),
+        description: typeof raw.sessionDescription === "string"
+          ? raw.sessionDescription.slice(0, 200)
+          : "",
+        color: COLOR_PATTERN.test(proposedColor) ? proposedColor : SESSION_COLORS[0]
+      };
+      sessions.push(account);
+      sessionsById.set(sessionId, account);
+    }
 
     tabs.push({
       id,
       sessionId,
-      sessionName: safeText(raw.sessionName, "Аккаунт", 48),
-      sessionDescription: typeof raw.sessionDescription === "string"
-        ? raw.sessionDescription.slice(0, 200)
-        : "",
-      sessionColor: color,
+      sessionName: account.name,
+      sessionDescription: account.description,
+      sessionColor: account.color,
       title: safeText(raw.title, "Новая вкладка", 120),
       url: safeStoredUrl(raw.url),
       isLoading: false,
@@ -83,7 +133,8 @@ export function parseBrowserState(value: unknown): BrowserSnapshot | null {
     });
   }
 
-  if (tabs.length === 0) {
+  // An empty tab strip is valid when saved account sessions still exist.
+  if (tabs.length === 0 && sessions.length === 0) {
     return null;
   }
 
@@ -93,8 +144,9 @@ export function parseBrowserState(value: unknown): BrowserSnapshot | null {
 
   return {
     tabs,
+    sessions,
     activeTabId: tabs.some((tab) => tab.id === storedActiveId)
       ? storedActiveId
-      : tabs[0].id
+      : (tabs[0]?.id ?? "")
   };
 }

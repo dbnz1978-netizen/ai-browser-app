@@ -577,3 +577,135 @@ button:disabled {
     padding: 0 8px;
   }
 }
+
+
+.session-list-button {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid #e1e6f0;
+  border-radius: 8px;
+  color: #485a8c;
+  background: #ffffff;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.session-list-button:hover,
+.session-list-button[aria-expanded="true"] {
+  border-color: #d3dcf4;
+  background: #f1f4fc;
+}
+
+.session-list-button span {
+  display: inline-grid;
+  min-width: 18px;
+  height: 18px;
+  place-items: center;
+  padding: 0 4px;
+  border-radius: 6px;
+  color: #4a5e9d;
+  background: #e9eefb;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.session-popover {
+  position: absolute;
+  z-index: 20;
+  top: 50px;
+  right: 12px;
+  width: min(360px, calc(100vw - 24px));
+  max-height: min(460px, calc(100vh - 150px));
+  overflow: auto;
+  padding: 9px;
+  border: 1px solid #e1e6ef;
+  border-radius: 12px;
+  background: #ffffff;
+  box-shadow: 0 14px 40px rgba(30, 43, 69, 0.16);
+}
+
+.session-popover-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 8px 10px;
+  border-bottom: 1px solid #edf0f5;
+}
+
+.session-popover-heading strong {
+  color: #29354d;
+  font-size: 12px;
+}
+
+.session-popover-heading span {
+  color: #7a8598;
+  font-size: 10px;
+}
+
+.session-entry {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: 9px;
+  margin-top: 5px;
+  padding: 9px 8px;
+  border: 0;
+  border-radius: 8px;
+  color: #35415a;
+  background: #ffffff;
+  text-align: left;
+}
+
+.session-entry:hover {
+  background: #f3f5fb;
+}
+
+.session-entry-dot {
+  width: 9px;
+  height: 9px;
+  flex: 0 0 9px;
+  border-radius: 50%;
+}
+
+.session-entry-text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  gap: 3px;
+}
+
+.session-entry-text strong {
+  overflow: hidden;
+  color: #334058;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-entry-text small {
+  overflow: hidden;
+  color: #7d8798;
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-entry-open {
+  flex: 0 0 auto;
+  color: #5269ad;
+  font-size: 10px;
+  font-weight: 650;
+}
+
+.session-empty {
+  padding: 18px 10px;
+  color: #818b9d;
+  font-size: 11px;
+  text-align: center;
+}

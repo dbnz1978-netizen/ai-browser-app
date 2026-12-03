@@ -12,8 +12,16 @@ export interface BrowserTab {
   errorMessage: string;
 }
 
+export interface BrowserSession {
+  id: string;
+  name: string;
+  description: string;
+  color: string;
+}
+
 export interface BrowserSnapshot {
   tabs: BrowserTab[];
+  sessions: BrowserSession[];
   activeTabId: string;
 }
 
@@ -26,6 +34,7 @@ export interface SessionDetails {
 export interface BrowserApi {
   getState(): Promise<BrowserSnapshot>;
   createTab(): Promise<void>;
+  openSessionTab(sessionId: string): Promise<void>;
   selectTab(tabId: string): Promise<void>;
   closeTab(tabId: string): Promise<void>;
   navigate(tabId: string, value: string): Promise<void>;

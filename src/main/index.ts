@@ -20,7 +20,7 @@ import {
   MAX_TABS,
   SESSION_COLORS
 } from "../shared/types";
-import type { BrowserSnapshot, BrowserTab, SessionDetails } from "../shared/types";
+import type { BrowserSession, BrowserSnapshot, BrowserTab, SessionDetails } from "../shared/types";
 
 interface TabRecord extends BrowserTab {
   view?: WebContentsView;
@@ -61,6 +61,7 @@ let chromeView: WebContentsView | null = null;
 let activeAttachedTabId: string | null = null;
 let activeTabId = "";
 let tabs: TabRecord[] = [];
+let browserSessions: BrowserSession[] = [];
 let saveTimer: NodeJS.Timeout | null = null;
 
 function createTabRecord(
@@ -70,7 +71,7 @@ function createTabRecord(
   sessionDescription = "",
   sessionColor?: string
 ): TabRecord {
-  const nextNumber = tabs.length + 1;
+  const nextNumber = browserSessions.length + 1;
   return {
     id: randomUUID(),
     sessionId,
@@ -88,6 +89,32 @@ function createTabRecord(
   };
 }
 
+function createSessionRecord(): BrowserSession {
+  const index = browserSessions.length;
+  const account: BrowserSession = {
+    id: randomUUID(),
+    name: "Аккаунт " + (index + 1),
+    description: "",
+    color: SESSION_COLORS[index % SESSION_COLORS.length]
+  };
+  browserSessions.push(account);
+  return account;
+}
+
+function getSession(sessionId: string): BrowserSession | undefined {
+  return browserSessions.find((account) => account.id === sessionId);
+}
+
+function createBlankTabForSession(account: BrowserSession): TabRecord {
+  return createTabRecord(
+    account.id,
+    account.name,
+    "",
+    account.description,
+    account.color
+  );
+}
+
 function getTab(tabId: string): TabRecord | undefined {
   return tabs.find((tab) => tab.id === tabId);
 }
@@ -98,6 +125,7 @@ function getActiveTab(): TabRecord | undefined {
 
 function toSnapshot(): BrowserSnapshot {
   return {
+    sessions: browserSessions.map((account) => ({ ...account })),
     tabs: tabs.map((tab) => ({
       id: tab.id,
       sessionId: tab.sessionId,
@@ -116,7 +144,7 @@ function toSnapshot(): BrowserSnapshot {
 }
 
 function writeStateNow(): void {
-  if (!stateFile || tabs.length === 0) {
+  if (!stateFile || (tabs.length === 0 && browserSessions.length === 0)) {
     return;
   }
 
@@ -227,9 +255,9 @@ function createPageView(tab: TabRecord): WebContentsView {
   const contents = view.webContents;
   contents.setWindowOpenHandler(({ url }) => {
     if (url === "about:blank") {
-      openTabInSession(tab.sessionId, "", tab.sessionName, tab.sessionDescription, tab.sessionColor);
+      openTabInSession(tab.sessionId, "");
     } else if (isAllowedPageUrl(url)) {
-      openTabInSession(tab.sessionId, url, tab.sessionName, tab.sessionDescription, tab.sessionColor);
+      openTabInSession(tab.sessionId, url);
     } else {
       try {
         const parsed = new URL(url);
@@ -432,18 +460,23 @@ function destroyTabView(tab: TabRecord): void {
   }
 }
 
-function openTabInSession(
-  sessionId: string,
-  url: string,
-  sessionName: string,
-  sessionDescription: string,
-  sessionColor: string
-): void {
+function openTabInSession(sessionId: string, url: string): void {
   if (tabs.length >= MAX_TABS) {
-    return;
+    throw new Error("Достигнут предел открытых вкладок (" + MAX_TABS + ").");
   }
 
-  const tab = createTabRecord(sessionId, sessionName, url, sessionDescription, sessionColor);
+  const account = getSession(sessionId);
+  if (!account) {
+    throw new Error("Сохранённая сессия не найдена.");
+  }
+
+  const tab = createTabRecord(
+    account.id,
+    account.name,
+    url,
+    account.description,
+    account.color
+  );
   tabs.push(tab);
   activateTab(tab.id);
 }
@@ -453,7 +486,8 @@ function createNewTab(): void {
     throw new Error("Достигнут предел открытых вкладок (" + MAX_TABS + ").");
   }
 
-  const tab = createTabRecord();
+  const account = createSessionRecord();
+  const tab = createBlankTabForSession(account);
   tabs.push(tab);
   activateTab(tab.id);
 }
@@ -470,7 +504,10 @@ function closeTab(tabId: string): void {
   }
 
   if (tabs.length === 0) {
-    const replacement = createTabRecord();
+    // Closing the final tab keeps the account session and opens a blank tab
+    // inside that same session, so its authorization remains available.
+    const account = getSession(removed?.sessionId || "") ?? browserSessions[0] ?? createSessionRecord();
+    const replacement = createBlankTabForSession(account);
     tabs.push(replacement);
     activeTabId = replacement.id;
   } else if (activeTabId === tabId) {
@@ -555,6 +592,13 @@ function updateSession(tabId: string, details: SessionDetails): void {
     ? proposedColor
     : SESSION_COLORS[0];
 
+  const account = getSession(selected.sessionId);
+  if (account) {
+    account.name = name;
+    account.description = description;
+    account.color = color;
+  }
+
   for (const tab of tabs) {
     if (tab.sessionId === selected.sessionId) {
       tab.sessionName = name;
@@ -582,6 +626,13 @@ function registerIpcHandlers(): void {
   ipcMain.handle("browser:create-tab", (event) => {
     assertTrustedUi(event);
     createNewTab();
+  });
+
+  ipcMain.handle("browser:open-session-tab", (event, sessionId: string) => {
+    assertTrustedUi(event);
+    if (typeof sessionId === "string") {
+      openTabInSession(sessionId, "");
+    }
   });
 
   ipcMain.handle("browser:select-tab", (event, tabId: string) => {
@@ -738,15 +789,26 @@ if (!app.requestSingleInstanceLock()) {
 
     const saved = loadSavedState();
     if (saved) {
+      browserSessions = saved.sessions.map((account) => ({ ...account }));
       tabs = saved.tabs.map((tab) => ({
         ...tab,
         view: undefined,
         hasLoadedUrl: false,
         isCrashed: false
       }));
-      activeTabId = saved.activeTabId;
+
+      if (tabs.length === 0) {
+        const account = browserSessions[0] ?? createSessionRecord();
+        const firstTab = createBlankTabForSession(account);
+        tabs = [firstTab];
+        activeTabId = firstTab.id;
+      } else {
+        activeTabId = saved.activeTabId;
+      }
     } else {
-      const firstTab = createTabRecord();
+      browserSessions = [];
+      const account = createSessionRecord();
+      const firstTab = createBlankTabForSession(account);
       tabs = [firstTab];
       activeTabId = firstTab.id;
       scheduleStateSave();

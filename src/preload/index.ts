@@ -7,6 +7,9 @@ const browserApi: BrowserApi = {
 
   createTab: () => ipcRenderer.invoke("browser:create-tab"),
 
+  openSessionTab: (sessionId: string) =>
+    ipcRenderer.invoke("browser:open-session-tab", sessionId),
+
   selectTab: (tabId: string) => ipcRenderer.invoke("browser:select-tab", tabId),
 
   closeTab: (tabId: string) => ipcRenderer.invoke("browser:close-tab", tabId),

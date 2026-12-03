@@ -5,6 +5,7 @@ import { MAX_TABS, SESSION_COLORS } from "../shared/types";
 
 const EMPTY_STATE: BrowserSnapshot = {
   tabs: [],
+  sessions: [],
   activeTabId: ""
 };
 
@@ -13,6 +14,7 @@ function App() {
   const [address, setAddress] = useState("");
   const [tabSearch, setTabSearch] = useState("");
   const [sessionEditorOpen, setSessionEditorOpen] = useState(false);
+  const [sessionListOpen, setSessionListOpen] = useState(false);
   const [sessionDraft, setSessionDraft] = useState<SessionDetails>({
     sessionName: "",
     sessionDescription: "",
@@ -22,6 +24,15 @@ function App() {
   const addressRef = useRef<HTMLInputElement>(null);
 
   const activeTab = snapshot.tabs.find((tab) => tab.id === snapshot.activeTabId);
+  const visibleSessions = useMemo(() => {
+    const query = tabSearch.trim().toLocaleLowerCase();
+    if (!query) {
+      return snapshot.sessions;
+    }
+    return snapshot.sessions.filter((account) =>
+      [account.name, account.description].join(" ").toLocaleLowerCase().includes(query)
+    );
+  }, [snapshot.sessions, tabSearch]);
 
   const visibleTabs = useMemo(() => {
     const query = tabSearch.trim().toLocaleLowerCase();
@@ -224,6 +235,16 @@ function App() {
             +
           </button>
 
+          <button
+            className="session-list-button"
+            type="button"
+            onClick={() => setSessionListOpen((open) => !open)}
+            aria-expanded={sessionListOpen}
+            aria-label="Сохранённые аккаунты"
+          >
+            Аккаунты <span>{snapshot.sessions.length}</span>
+          </button>
+
           <input
             className="tab-search"
             type="search"
@@ -233,6 +254,35 @@ function App() {
             aria-label="Поиск вкладок и аккаунтов"
           />
         </div>
+
+        {sessionListOpen ? (
+          <div className="session-popover" role="dialog" aria-label="Сохранённые аккаунты">
+            <div className="session-popover-heading">
+              <strong>Сохранённые аккаунты</strong>
+              <span>Откройте новую вкладку в нужной сессии</span>
+            </div>
+            {visibleSessions.length > 0 ? visibleSessions.map((account) => (
+              <button
+                className="session-entry"
+                type="button"
+                key={account.id}
+                onClick={() => {
+                  setSessionListOpen(false);
+                  void runOperation(() => window.browser.openSessionTab(account.id));
+                }}
+              >
+                <span className="session-entry-dot" style={{ backgroundColor: account.color }} />
+                <span className="session-entry-text">
+                  <strong>{account.name}</strong>
+                  <small>{account.description || "Сохранённая сессия"}</small>
+                </span>
+                <span className="session-entry-open">Открыть</span>
+              </button>
+            )) : (
+              <div className="session-empty">Ничего не найдено</div>
+            )}
+          </div>
+        ) : null}
 
         <div className="navigation-bar">
           <button

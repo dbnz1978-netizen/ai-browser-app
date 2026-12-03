@@ -10,12 +10,15 @@ describe("parseBrowserState", () => {
     const result = parseBrowserState({
       schema: BROWSER_STATE_SCHEMA,
       activeTabId: validId,
+      sessions: [{
+        id: validSessionId,
+        name: "ChatGPT — основной",
+        description: "Рабочая учётная запись",
+        color: "#4f72d8"
+      }],
       tabs: [{
         id: validId,
         sessionId: validSessionId,
-        sessionName: "ChatGPT — основной",
-        sessionDescription: "Рабочая учётная запись",
-        sessionColor: "#4f72d8",
         title: "ChatGPT",
         url: "https://chatgpt.com/"
       }]
@@ -24,6 +27,45 @@ describe("parseBrowserState", () => {
     expect(result?.activeTabId).toBe(validId);
     expect(result?.tabs[0].sessionName).toBe("ChatGPT — основной");
     expect(result?.tabs[0].url).toBe("https://chatgpt.com/");
+    expect(result?.sessions[0].id).toBe(validSessionId);
+  });
+
+  it("keeps a saved account session even when it has no open tabs", () => {
+    const result = parseBrowserState({
+      schema: BROWSER_STATE_SCHEMA,
+      activeTabId: "",
+      sessions: [{
+        id: validSessionId,
+        name: "ChatGPT — второй аккаунт",
+        description: "Личный профиль",
+        color: "#0f9f8f"
+      }],
+      tabs: []
+    });
+
+    expect(result?.tabs).toHaveLength(0);
+    expect(result?.sessions).toHaveLength(1);
+    expect(result?.sessions[0].name).toBe("ChatGPT — второй аккаунт");
+  });
+
+  it("upgrades legacy tab-only state into a persistent session registry", () => {
+    const result = parseBrowserState({
+      schema: BROWSER_STATE_SCHEMA,
+      activeTabId: validId,
+      tabs: [{
+        id: validId,
+        sessionId: validSessionId,
+        sessionName: "Старая сессия",
+        sessionDescription: "Из прежнего формата",
+        sessionColor: "#4f72d8",
+        title: "ChatGPT",
+        url: "https://chatgpt.com/"
+      }]
+    });
+
+    expect(result?.sessions).toHaveLength(1);
+    expect(result?.sessions[0].id).toBe(validSessionId);
+    expect(result?.sessions[0].name).toBe("Старая сессия");
   });
 
   it("does not restore unsafe schemes", () => {
@@ -64,5 +106,6 @@ describe("parseBrowserState", () => {
     });
 
     expect(result?.tabs).toHaveLength(1);
+    expect(result?.sessions).toHaveLength(1);
   });
 });
