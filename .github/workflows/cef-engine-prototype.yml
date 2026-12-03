@@ -16,7 +16,7 @@ permissions:
 jobs:
   build:
     name: Build official CEF samples on Windows x64
-    runs-on: windows-latest
+    runs-on: windows-2022
     timeout-minutes: 90
 
     steps:
@@ -55,7 +55,7 @@ jobs:
       - name: Configure CEF examples with CMake
         shell: pwsh
         run: |
-          cmake -S third_party/cef-project -B cef-build -G "Visual Studio 17" -A x64 -DWITH_EXAMPLES=OFF
+          cmake -S third_party/cef-project -B cef-build -G "Visual Studio 17 2022" -A x64 -DWITH_EXAMPLES=OFF
           if ($LASTEXITCODE -ne 0) {
             throw "CEF CMake configuration failed."
           }
