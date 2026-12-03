@@ -4,6 +4,7 @@
 #include "tests/cefsimple/simple_app.h"
 
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -270,10 +271,22 @@ class BrowserWindow final : public CefWindowDelegate,
     return false;
   }
 
+  void OnAfterCreated(CefRefPtr<CefBrowser> browser) override {
+    CEF_REQUIRE_UI_THREAD();
+    const int index = FindTab(browser);
+    if (index >= 0 && index < static_cast<int>(tabs_.size())) {
+      tabs_[index].browser_created = true;
+      WriteSmokeReadyMarker();
+    }
+  }
+
   void OnAddressChange(CefRefPtr<CefBrowser> browser,
                        CefRefPtr<CefFrame> frame,
                        const CefString& url) override {
     CEF_REQUIRE_UI_THREAD();
+    if (!frame || !frame->IsMain()) {
+      return;
+    }
     const int index = FindTab(browser);
     if (index == active_tab_index_ && address_field_) {
       address_field_->SetText(url);
@@ -318,6 +331,7 @@ class BrowserWindow final : public CefWindowDelegate,
     CefRefPtr<CefRequestContext> request_context;
     CefRefPtr<CefBrowserView> browser_view;
     CefRefPtr<CefLabelButton> tab_button;
+    bool browser_created = false;
   };
 
   static constexpr int kRootPanelId = 99;
@@ -358,6 +372,35 @@ class BrowserWindow final : public CefWindowDelegate,
 
     tab.tab_button = CreateButton(name, id == 1 ? kAccountOneId : kAccountTwoId);
     tabs_.push_back(std::move(tab));
+  }
+
+  void WriteSmokeReadyMarker() {
+    if (smoke_marker_written_) {
+      return;
+    }
+
+    wchar_t smoke_flag[8] = {};
+    const DWORD length = GetEnvironmentVariableW(
+        L"AI_BROWSER_CEF_SMOKE_TEST", smoke_flag,
+        static_cast<DWORD>(std::size(smoke_flag)));
+    if (length != 1 || smoke_flag[0] != L'1') {
+      return;
+    }
+
+    for (const auto& tab : tabs_) {
+      if (!tab.browser_created) {
+        return;
+      }
+    }
+
+    const std::filesystem::path marker_path =
+        std::filesystem::path(profile_root_) / L"cef-smoke.ready";
+    std::ofstream marker(marker_path, std::ios::binary | std::ios::trunc);
+    if (marker) {
+      marker << "Both independent CEF browser contexts were created.\\n";
+      marker.flush();
+      smoke_marker_written_ = marker.good();
+    }
   }
 
   int FindTab(CefRefPtr<CefBrowser> browser) const {
@@ -473,6 +516,7 @@ class BrowserWindow final : public CefWindowDelegate,
 
   const std::wstring profile_root_;
   int active_tab_index_ = 0;
+  bool smoke_marker_written_ = false;
   CefRefPtr<CefWindow> window_;
   CefRefPtr<CefPanel> root_panel_;
   CefRefPtr<CefPanel> tabs_bar_;
