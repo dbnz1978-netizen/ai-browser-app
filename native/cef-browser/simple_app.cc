@@ -36,6 +36,24 @@ constexpr int kForwardButtonId = 11;
 constexpr int kReloadButtonId = 12;
 constexpr int kGoButtonId = 13;
 
+void WriteSmokeTrace(const std::filesystem::path& profile_root,
+                     const std::string& message) {
+  wchar_t smoke_flag[8] = {};
+  const DWORD length = GetEnvironmentVariableW(
+      L"AI_BROWSER_CEF_SMOKE_TEST", smoke_flag,
+      static_cast<DWORD>(sizeof(smoke_flag) / sizeof(smoke_flag[0])));
+  if (length != 1 || smoke_flag[0] != L'1') {
+    return;
+  }
+
+  std::ofstream trace(profile_root / L"cef-smoke.trace",
+                      std::ios::binary | std::ios::app);
+  if (trace) {
+    trace << message << '\\n';
+    trace.flush();
+  }
+}
+
 class PopupWindowDelegate final : public CefWindowDelegate {
  public:
   explicit PopupWindowDelegate(CefRefPtr<CefBrowserView> browser_view)
@@ -87,6 +105,7 @@ class BrowserWindow final : public CefWindowDelegate,
 
   void Create() {
     CEF_REQUIRE_UI_THREAD();
+    WriteSmokeTrace(profile_root_, "browser-window-create-entered");
 
     root_panel_ = CefPanel::CreatePanel(this);
     tabs_bar_ = CefPanel::CreatePanel(this);
@@ -144,8 +163,12 @@ class BrowserWindow final : public CefWindowDelegate,
       content_panel_->AddChildView(tab.browser_view);
     }
     ActivateTab(0);
+    WriteSmokeTrace(profile_root_, "before-create-top-level-window");
 
     window_ = CefWindow::CreateTopLevelWindow(this);
+    WriteSmokeTrace(profile_root_,
+                    window_ ? "create-top-level-window-returned-window"
+                            : "create-top-level-window-returned-null");
   }
 
   CefRefPtr<CefDisplayHandler> GetDisplayHandler() override {
@@ -162,6 +185,7 @@ class BrowserWindow final : public CefWindowDelegate,
 
   void OnWindowCreated(CefRefPtr<CefWindow> window) override {
     CEF_REQUIRE_UI_THREAD();
+    WriteSmokeTrace(profile_root_, "window-created-callback");
     window_ = window;
     window_->SetTitle(L"AI Browser — тест CEF");
     window_->SetToFillLayout();
@@ -275,6 +299,8 @@ class BrowserWindow final : public CefWindowDelegate,
     CEF_REQUIRE_UI_THREAD();
     if (browser) {
       ++created_browser_count_;
+      WriteSmokeTrace(profile_root_, "browser-created-" +
+                      std::to_string(created_browser_count_));
       WriteSmokeReadyMarker();
     }
   }
@@ -534,8 +560,19 @@ class BrowserWindow final : public CefWindowDelegate,
 SimpleApp::SimpleApp(std::wstring profile_root)
     : profile_root_(std::move(profile_root)) {}
 
+void SimpleApp::OnBeforeCommandLineProcessing(
+    const CefString& process_type,
+    CefRefPtr<CefCommandLine> command_line) {
+  if (process_type.empty() && command_line) {
+    // CEF 158 Alloy mode requires explicit Views opt-in for cefsimple-based
+    // applications. The browser UI itself remains an Alloy Views interface.
+    command_line->AppendSwitch("use-views");
+  }
+}
+
 void SimpleApp::OnContextInitialized() {
   CEF_REQUIRE_UI_THREAD();
+  WriteSmokeTrace(profile_root_, "cef-context-initialized");
 
   auto browser_window = new BrowserWindow(profile_root_);
   default_client_ = browser_window;
