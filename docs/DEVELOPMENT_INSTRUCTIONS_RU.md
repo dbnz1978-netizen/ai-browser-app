@@ -110,6 +110,7 @@ AI Browser разрабатывается как самостоятельный 
 - Electron main process управляет окном, вкладками, Chromium Session/Partition и IPC.
 - Локальный React renderer отвечает за панель вкладок, адресную строку и интерфейс.
 - Для отображения страниц используется Electron `WebContentsView`, а не устаревший `BrowserView`.
+- Preload собирается в CommonJS-файл `.cjs`, потому что sandboxed preload не поддерживает ESM imports; sandbox и contextIsolation остаются включёнными.
 - У каждой независимой сессии собственный постоянный partition с префиксом `persist:`.
 - Веб-страницы не получают Node.js API: используются `contextIsolation`, `sandbox`, `webSecurity` и отключённый `nodeIntegration`.
 - Переносимые данные хранятся рядом с исполняемым файлом в `data/user-data` и `data/session-data`; в режиме разработки — в `.local-data/`.

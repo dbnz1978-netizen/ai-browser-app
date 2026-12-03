@@ -7,7 +7,7 @@ import {
   session,
   shell
 } from "electron";
-import type { IpcMainInvokeEvent, WebContents } from "electron";
+import type { IpcMainInvokeEvent } from "electron";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -53,7 +53,7 @@ try {
 
 const stateFile = path.join(userDataPath, "browser-state.json");
 const currentDirectory = path.dirname(fileURLToPath(import.meta.url));
-const preloadPath = path.join(currentDirectory, "../preload/index.mjs");
+const preloadPath = path.join(currentDirectory, "../preload/index.cjs");
 const rendererPath = path.join(currentDirectory, "../renderer/index.html");
 
 let mainWindow: BaseWindow | null = null;

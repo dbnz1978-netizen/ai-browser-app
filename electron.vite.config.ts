@@ -10,8 +10,8 @@ export default defineConfig({
     build: {
       rollupOptions: {
         output: {
-          format: "es",
-          entryFileNames: "index.mjs"
+          format: "cjs",
+          entryFileNames: "index.cjs"
         }
       }
     }
