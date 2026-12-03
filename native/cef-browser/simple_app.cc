@@ -114,11 +114,6 @@ class BrowserWindow final : public CefWindowDelegate,
     root_panel_->AddChildView(content_panel_);
     root_layout->SetFlexForView(content_panel_, 1);
 
-    account_one_button_ = CreateButton(L"Аккаунт 1", kAccountOneId);
-    account_two_button_ = CreateButton(L"Аккаунт 2", kAccountTwoId);
-    tabs_bar_->AddChildView(account_one_button_);
-    tabs_bar_->AddChildView(account_two_button_);
-
     back_button_ = CreateButton(L"Назад", kBackButtonId);
     forward_button_ = CreateButton(L"Вперёд", kForwardButtonId);
     reload_button_ = CreateButton(L"Обновить", kReloadButtonId);
@@ -142,6 +137,7 @@ class BrowserWindow final : public CefWindowDelegate,
     CreateProfileTab(2, L"Аккаунт 2");
 
     for (auto& tab : tabs_) {
+      tabs_bar_->AddChildView(tab.tab_button);
       content_panel_->AddChildView(tab.browser_view);
     }
     ActivateTab(0);
@@ -480,8 +476,6 @@ class BrowserWindow final : public CefWindowDelegate,
   CefRefPtr<CefPanel> tabs_bar_;
   CefRefPtr<CefPanel> navigation_bar_;
   CefRefPtr<CefPanel> content_panel_;
-  CefRefPtr<CefLabelButton> account_one_button_;
-  CefRefPtr<CefLabelButton> account_two_button_;
   CefRefPtr<CefLabelButton> back_button_;
   CefRefPtr<CefLabelButton> forward_button_;
   CefRefPtr<CefLabelButton> reload_button_;
