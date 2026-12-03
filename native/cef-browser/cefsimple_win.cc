@@ -4,6 +4,7 @@
 #include <windows.h>
 
 #include <filesystem>
+#include <fstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -25,6 +26,24 @@ std::filesystem::path GetExecutableDirectory() {
 
   return std::filesystem::path(std::wstring(buffer.data(), length))
       .parent_path();
+}
+
+bool IsSmokeTest() {
+  wchar_t smoke_flag[8] = {};
+  const DWORD length = GetEnvironmentVariableW(
+      L"AI_BROWSER_CEF_SMOKE_TEST", smoke_flag,
+      static_cast<DWORD>(sizeof(smoke_flag) / sizeof(smoke_flag[0])));
+  return length == 1 && smoke_flag[0] == L'1';
+}
+
+void AppendStartupTrace(const std::filesystem::path& app_data,
+                        const std::string& message) {
+  std::ofstream trace(app_data / L"cef-startup.trace",
+                      std::ios::binary | std::ios::app);
+  if (trace) {
+    trace << message << '\n';
+    trace.flush();
+  }
 }
 
 int RunMain(HINSTANCE instance, void* sandbox_info) {
@@ -50,35 +69,55 @@ int RunMain(HINSTANCE instance, void* sandbox_info) {
     const std::string message =
         std::string("Не удалось подготовить переносимые данные CEF: ") +
         error.what();
-    MessageBoxA(nullptr, message.c_str(), "AI Browser", MB_OK | MB_ICONERROR);
+    if (!IsSmokeTest()) {
+      MessageBoxA(nullptr, message.c_str(), "AI Browser", MB_OK | MB_ICONERROR);
+    }
     return 1;
   }
 
-  CefSettings settings;
+  AppendStartupTrace(app_data, "entrypoint-main-process");
+
+  // Do not silently disable the Chromium sandbox. A missing sandbox bootstrap
+  // is a startup error that must be reported, not bypassed.
   if (!sandbox_info) {
-    settings.no_sandbox = true;
+    AppendStartupTrace(app_data, "sandbox-info-missing");
+    if (!IsSmokeTest()) {
+      MessageBoxW(nullptr,
+                  L"Не удалось инициализировать защитную среду Chromium. "
+                  L"Браузер не будет запущен без песочницы.",
+                  L"AI Browser",
+                  MB_OK | MB_ICONERROR);
+    }
+    return 2;
   }
 
-  // All browser profiles must be children of this portable root directory.
+  CefSettings settings;
   CefString(&settings.root_cache_path) = profile_root.wstring();
   settings.persist_session_cookies = true;
   CefString(&settings.locale) = L"ru";
   CefString(&settings.accept_language_list) = L"ru-RU,ru,en-US,en";
   CefString(&settings.log_file) = (app_data / L"cef.log").wstring();
-  settings.log_severity = LOGSEVERITY_WARNING;
+  settings.log_severity = LOGSEVERITY_INFO;
 
   CefRefPtr<SimpleApp> app(new SimpleApp(profile_root.wstring()));
+  AppendStartupTrace(app_data, "before-cef-initialize");
   if (!CefInitialize(main_args, settings, app.get(), sandbox_info)) {
-    MessageBoxW(nullptr,
-                L"Не удалось запустить Chromium Embedded Framework. "
-                L"Подробности находятся в data\\user-data\\cef-prototype\\cef.log.",
-                L"AI Browser",
-                MB_OK | MB_ICONERROR);
-    return CefGetExitCode();
+    AppendStartupTrace(app_data, "cef-initialize-failed");
+    if (!IsSmokeTest()) {
+      MessageBoxW(nullptr,
+                  L"Не удалось запустить Chromium Embedded Framework. "
+                  L"Подробности находятся в data\\user-data\\cef-prototype\\cef.log.",
+                  L"AI Browser",
+                  MB_OK | MB_ICONERROR);
+    }
+    return 3;
   }
 
+  AppendStartupTrace(app_data, "cef-initialize-succeeded");
   CefRunMessageLoop();
+  AppendStartupTrace(app_data, "cef-message-loop-finished");
   CefShutdown();
+  AppendStartupTrace(app_data, "cef-shutdown-completed");
   return 0;
 }
 
