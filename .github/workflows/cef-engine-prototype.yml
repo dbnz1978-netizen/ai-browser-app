@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   build:
-    name: Build official CEF samples on Windows x64
+    name: Build AI Browser CEF prototype on Windows x64
     runs-on: windows-2022
     timeout-minutes: 90
 
@@ -41,8 +41,10 @@ jobs:
         run: |
           $commit = "28d4167bffdc570a09814e08e13c7909aa98211e"
           git clone --filter=blob:none https://github.com/chromiumembedded/cef-project.git third_party/cef-project
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not clone the upstream cef-project repository."
+          }
           git -C third_party/cef-project checkout --detach $commit
-
           if ($LASTEXITCODE -ne 0) {
             throw "Could not checkout the pinned upstream cef-project commit."
           }
@@ -66,32 +68,82 @@ jobs:
             throw "CEF CMake configuration failed."
           }
 
-      - name: Build cefsimple and cefclient
+      - name: Install AI Browser CEF prototype sources
         shell: pwsh
         run: |
-          cmake --build cef-build --config Release --target cefsimple cefclient --parallel 2
-          if ($LASTEXITCODE -ne 0) {
-            throw "CEF sample build failed."
+          $cefRoots = @(Get-ChildItem -Path "cef-build/third_party/cef" -Directory -Filter "cef_binary_*_windows64")
+          if ($cefRoots.Count -ne 1) {
+            throw "Expected one extracted Windows x64 CEF distribution, found $($cefRoots.Count)."
           }
 
-      - name: Verify CEF sample binaries and record sizes
+          $target = Join-Path $cefRoots[0].FullName "tests/cefsimple"
+          if (-not (Test-Path -LiteralPath $target -PathType Container)) {
+            throw "CEF sample source directory was not found: $target"
+          }
+
+          $files = @("simple_app.h", "simple_app.cc", "cefsimple_win.cc")
+          foreach ($file in $files) {
+            $source = Join-Path "native/cef-browser" $file
+            if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+              throw "AI Browser CEF source is missing: $source"
+            }
+            Copy-Item -LiteralPath $source -Destination (Join-Path $target $file) -Force
+          }
+
+          "AI Browser native host sources installed into CEF cefsimple target." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          Write-Host "Using Alloy runtime with two independent RequestContext profiles."
+
+      - name: Build AI Browser CEF prototype
         shell: pwsh
         run: |
-          $samples = @("cefsimple.exe", "cefclient.exe")
-          foreach ($sample in $samples) {
-            $matches = @(Get-ChildItem -Path "cef-build" -Filter $sample -File -Recurse)
-            if ($matches.Count -eq 0) {
-              throw "Expected CEF sample binary was not produced: $sample"
+          cmake --build cef-build --config Release --target cefsimple --parallel 2
+          if ($LASTEXITCODE -ne 0) {
+            throw "AI Browser CEF prototype build failed."
+          }
+
+      - name: Verify CEF host, app module, engine and resources
+        shell: pwsh
+        run: |
+          $cefRoots = @(Get-ChildItem -Path "cef-build/third_party/cef" -Directory -Filter "cef_binary_*_windows64")
+          if ($cefRoots.Count -ne 1) {
+            throw "Expected one extracted Windows x64 CEF distribution, found $($cefRoots.Count)."
+          }
+
+          $output = Join-Path $cefRoots[0].FullName "tests/cefsimple/Release"
+          $requiredFiles = @(
+            "cefsimple.exe",
+            "cefsimple.dll",
+            "libcef.dll",
+            "icudtl.dat",
+            "resources.pak"
+          )
+
+          foreach ($name in $requiredFiles) {
+            $file = Join-Path $output $name
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+              throw "Required CEF runtime file is missing: $file"
             }
-            $binary = $matches[0]
-            if ($binary.Length -le 0) {
-              throw "CEF sample binary is empty: $($binary.FullName)"
+            $info = Get-Item -LiteralPath $file
+            if ($info.Length -le 0) {
+              throw "Required CEF runtime file is empty: $file"
             }
-            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $binary.FullName).Hash.ToLowerInvariant()
-            $line = "- $sample — $($binary.Length) bytes — SHA-256: $hash"
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant()
+            $line = "- $name — $($info.Length) bytes — SHA-256: $hash"
             $line | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
             Write-Host $line
           }
+
+          $locales = Join-Path $output "locales"
+          if (-not (Test-Path -LiteralPath $locales -PathType Container)) {
+            throw "CEF locales directory is missing."
+          }
+          $localeFiles = @(Get-ChildItem -Path $locales -Filter "*.pak" -File)
+          if ($localeFiles.Count -eq 0) {
+            throw "CEF locale resources were not copied."
+          }
+          "CEF locale files: $($localeFiles.Count)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+          "CEF Chromium runtime and AI Browser host files are present." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
       # No Actions artifact is uploaded; the build does not use temporary
       # artifact storage and does not change the preview release.
