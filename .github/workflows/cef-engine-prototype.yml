@@ -25,10 +25,16 @@ jobs:
         with:
           ref: prototype/cef-engine
 
-      - name: Set up Python
+      - name: Set up Python compatible with upstream CEF tools
         uses: actions/setup-python@v6
         with:
-          python-version: "3.14"
+          python-version: "3.11"
+
+      - name: Install legacy gsutil Python dependency
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check six
+          python -c "from six.moves import configparser; print('six.moves is available')"
 
       - name: Checkout pinned official CEF project sample
         shell: pwsh
