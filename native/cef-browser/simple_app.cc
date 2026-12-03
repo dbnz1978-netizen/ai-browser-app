@@ -5,10 +5,12 @@
 
 #include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include <windows.h>
+
 #include "include/cef_browser.h"
-#include "include/cef_command_line.h"
 #include "include/cef_request_context.h"
 #include "include/views/cef_browser_view.h"
 #include "include/views/cef_button.h"
