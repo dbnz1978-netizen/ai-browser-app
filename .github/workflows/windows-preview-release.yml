@@ -1,0 +1,92 @@
+name: Windows Preview Release
+
+on:
+  # Create the first downloadable preview when this workflow is added.
+  # Later previews can be started manually from the Actions page.
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/windows-preview-release.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  preview:
+    name: Build and publish portable Windows preview
+    runs-on: windows-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js LTS
+        uses: actions/setup-node@v6
+        with:
+          node-version: "26"
+
+      - name: Verify project versions
+        id: version
+        shell: pwsh
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          $project = Get-Content project.json -Raw | ConvertFrom-Json
+          $package = Get-Content package.json -Raw | ConvertFrom-Json
+          if ($version -ne $project.version -or $version -ne $package.version) {
+            throw "VERSION, project.json and package.json versions must match."
+          }
+          if ($version -notmatch '^\d+\.\d+\.\d+$') {
+            throw "VERSION must use X.Y.Z format."
+          }
+          "value=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Test and build portable Windows x64 package
+        run: npm run package:win
+
+      - name: Verify ZIP and create SHA-256 checksum
+        shell: pwsh
+        run: |
+          $archives = @(Get-ChildItem -Path 'release/*.zip' -File)
+          if ($archives.Count -ne 1) {
+            throw "Expected exactly one portable Windows ZIP, found $($archives.Count)."
+          }
+          $archive = $archives[0]
+          if ($archive.Length -le 0) {
+            throw "Portable Windows ZIP is empty."
+          }
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive.FullName).Hash.ToLowerInvariant()
+          "$hash  $($archive.Name)" | Set-Content -Path "release/SHA256SUMS.txt" -Encoding ascii
+
+          "### Portable Windows preview" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "- File: `"$($archive.Name)`"" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "- Size: $($archive.Length) bytes" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "- SHA-256: `"$hash`"" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          Write-Host "Portable ZIP: $($archive.Name)"
+          Write-Host "Size: $($archive.Length) bytes"
+          Write-Host "SHA-256: $hash"
+
+      - name: Publish private GitHub prerelease
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.value }}-preview.${{ github.run_number }}
+          name: AI Browser ${{ steps.version.outputs.value }} — предварительная сборка ${{ github.run_number }}
+          body: |
+            Предварительная переносная сборка AI Browser для Windows x64.
+
+            Это тестовая версия для проверки запуска, вкладок и независимых сессий.
+            Это не стабильный релиз. Автоматическое обновление приложения пока не реализовано.
+
+            Контрольная сумма архива находится в SHA256SUMS.txt.
+          prerelease: true
+          draft: false
+          make_latest: false
+          files: |
+            release/*.zip
+            release/SHA256SUMS.txt
+          fail_on_unmatched_files: true
