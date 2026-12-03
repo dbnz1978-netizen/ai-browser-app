@@ -382,7 +382,7 @@ class BrowserWindow final : public CefWindowDelegate,
     wchar_t smoke_flag[8] = {};
     const DWORD length = GetEnvironmentVariableW(
         L"AI_BROWSER_CEF_SMOKE_TEST", smoke_flag,
-        static_cast<DWORD>(std::size(smoke_flag)));
+        static_cast<DWORD>(sizeof(smoke_flag) / sizeof(smoke_flag[0])));
     if (length != 1 || smoke_flag[0] != L'1') {
       return;
     }
