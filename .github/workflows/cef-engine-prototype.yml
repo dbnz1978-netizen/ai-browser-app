@@ -1,0 +1,88 @@
+name: CEF Engine Prototype
+
+on:
+  push:
+    branches:
+      - prototype/cef-engine
+    paths:
+      - ".github/workflows/cef-engine-prototype.yml"
+      - "docs/CEF_PROTOTYPE_PLAN_RU.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build official CEF samples on Windows x64
+    runs-on: windows-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout AI Browser repository
+        uses: actions/checkout@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+
+      - name: Checkout pinned official CEF project sample
+        shell: pwsh
+        run: |
+          $commit = "28d4167bffdc570a09814e08e13c7909aa98211e"
+          git clone --filter=blob:none https://github.com/chromiumembedded/cef-project.git third_party/cef-project
+          git -C third_party/cef-project checkout --detach $commit
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not checkout the pinned upstream cef-project commit."
+          }
+
+          $cmakeText = Get-Content "third_party/cef-project/CMakeLists.txt" -Raw
+          if ($cmakeText -notmatch 'set\(CEF_VERSION "([^"]+)"\)') {
+            throw "CEF_VERSION was not found in the pinned upstream CMakeLists.txt."
+          }
+
+          $cefVersion = $Matches[1]
+          "CEF project commit: $commit" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "CEF binary version: $cefVersion" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          Write-Host "Pinned CEF project commit: $commit"
+          Write-Host "Pinned CEF binary version: $cefVersion"
+
+      - name: Configure CEF examples with CMake
+        shell: pwsh
+        run: |
+          cmake -S third_party/cef-project -B cef-build -G "Visual Studio 17" -A x64 -DWITH_EXAMPLES=OFF
+          if ($LASTEXITCODE -ne 0) {
+            throw "CEF CMake configuration failed."
+          }
+
+      - name: Build cefsimple and cefclient
+        shell: pwsh
+        run: |
+          cmake --build cef-build --config Release --target cefsimple cefclient --parallel 2
+          if ($LASTEXITCODE -ne 0) {
+            throw "CEF sample build failed."
+          }
+
+      - name: Verify CEF sample binaries and record sizes
+        shell: pwsh
+        run: |
+          $samples = @("cefsimple.exe", "cefclient.exe")
+          foreach ($sample in $samples) {
+            $matches = @(Get-ChildItem -Path "cef-build" -Filter $sample -File -Recurse)
+            if ($matches.Count -eq 0) {
+              throw "Expected CEF sample binary was not produced: $sample"
+            }
+            $binary = $matches[0]
+            if ($binary.Length -le 0) {
+              throw "CEF sample binary is empty: $($binary.FullName)"
+            }
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $binary.FullName).Hash.ToLowerInvariant()
+            $line = "- $sample — $($binary.Length) bytes — SHA-256: $hash"
+            $line | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            Write-Host $line
+          }
+
+      # No Actions artifact is uploaded. This prototype checks compilation only;
+      # it does not consume the user's temporary artifact storage quota.
