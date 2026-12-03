@@ -145,5 +145,70 @@ jobs:
 
           "CEF Chromium runtime and AI Browser host files are present." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
+
+
+      - name: Smoke test startup of two independent CEF browser contexts
+        shell: pwsh
+        run: |
+          $cefRoots = @(Get-ChildItem -Path "cef-build/third_party/cef" -Directory -Filter "cef_binary_*_windows64")
+          if ($cefRoots.Count -ne 1) {
+            throw "Expected one extracted Windows x64 CEF distribution, found $($cefRoots.Count)."
+          }
+
+          $output = Join-Path $cefRoots[0].FullName "tests/cefsimple/Release"
+          $exe = Join-Path $output "cefsimple.exe"
+          $profileRoot = Join-Path $output "data/session-data/cef-profiles/root"
+          $marker = Join-Path $profileRoot "cef-smoke.ready"
+          $log = Join-Path $output "data/user-data/cef-prototype/cef.log"
+
+          Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
+          $env:AI_BROWSER_CEF_SMOKE_TEST = "1"
+          $process = $null
+
+          try {
+            $process = Start-Process -FilePath $exe -WorkingDirectory $output -PassThru
+
+            $ready = $false
+            for ($attempt = 0; $attempt -lt 35; $attempt++) {
+              Start-Sleep -Seconds 1
+              $process.Refresh()
+
+              if ($process.HasExited) {
+                throw "CEF application exited before creating both browser contexts. Exit code: $($process.ExitCode)."
+              }
+
+              if (Test-Path -LiteralPath $marker -PathType Leaf) {
+                $ready = $true
+                break
+              }
+            }
+
+            if (-not $ready) {
+              if (Test-Path -LiteralPath $log -PathType Leaf) {
+                Get-Content -LiteralPath $log -Tail 40 | Write-Host
+              }
+              throw "CEF did not initialize both browser contexts within 35 seconds."
+            }
+
+            foreach ($profile in @("account-1", "account-2")) {
+              $profilePath = Join-Path $profileRoot $profile
+              if (-not (Test-Path -LiteralPath $profilePath -PathType Container)) {
+                throw "Persistent account profile was not created: $profilePath"
+              }
+            }
+
+            "CEF startup smoke test: two independent BrowserViews created successfully." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            Write-Host "Both independent CEF browser contexts started."
+          }
+          finally {
+            Remove-Item Env:AI_BROWSER_CEF_SMOKE_TEST -ErrorAction SilentlyContinue
+            if ($process) {
+              $process.Refresh()
+              if (-not $process.HasExited) {
+                & "$env:WINDIR\System32\taskkill.exe" /PID $process.Id /T /F | Out-Null
+              }
+            }
+          }
+
       # No Actions artifact is uploaded; the build does not use temporary
       # artifact storage and does not change the preview release.
