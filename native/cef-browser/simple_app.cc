@@ -49,7 +49,7 @@ void WriteSmokeTrace(const std::filesystem::path& profile_root,
   std::ofstream trace(profile_root / L"cef-smoke.trace",
                       std::ios::binary | std::ios::app);
   if (trace) {
-    trace << message << '\\n';
+    trace << message << '\n';
     trace.flush();
   }
 }
