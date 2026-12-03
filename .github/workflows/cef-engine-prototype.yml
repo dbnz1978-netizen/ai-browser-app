@@ -159,9 +159,11 @@ jobs:
           $exe = Join-Path $output "cefsimple.exe"
           $profileRoot = Join-Path $output "data/session-data/cef-profiles/root"
           $marker = Join-Path $profileRoot "cef-smoke.ready"
+          $trace = Join-Path $profileRoot "cef-smoke.trace"
           $log = Join-Path $output "data/user-data/cef-prototype/cef.log"
 
           Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
+          Remove-Item -LiteralPath $trace -Force -ErrorAction SilentlyContinue
           $env:AI_BROWSER_CEF_SMOKE_TEST = "1"
           $process = $null
 
@@ -184,7 +186,12 @@ jobs:
             }
 
             if (-not $ready) {
+              if (Test-Path -LiteralPath $trace -PathType Leaf) {
+                Write-Host "CEF startup trace:"
+                Get-Content -LiteralPath $trace -Tail 80 | Write-Host
+              }
               if (Test-Path -LiteralPath $log -PathType Leaf) {
+                Write-Host "CEF log:"
                 Get-Content -LiteralPath $log -Tail 40 | Write-Host
               }
               throw "CEF did not initialize both browser contexts within 35 seconds."
