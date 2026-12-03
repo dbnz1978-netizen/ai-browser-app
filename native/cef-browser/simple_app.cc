@@ -273,9 +273,8 @@ class BrowserWindow final : public CefWindowDelegate,
 
   void OnAfterCreated(CefRefPtr<CefBrowser> browser) override {
     CEF_REQUIRE_UI_THREAD();
-    const int index = FindTab(browser);
-    if (index >= 0 && index < static_cast<int>(tabs_.size())) {
-      tabs_[index].browser_created = true;
+    if (browser) {
+      ++created_browser_count_;
       WriteSmokeReadyMarker();
     }
   }
@@ -331,7 +330,6 @@ class BrowserWindow final : public CefWindowDelegate,
     CefRefPtr<CefRequestContext> request_context;
     CefRefPtr<CefBrowserView> browser_view;
     CefRefPtr<CefLabelButton> tab_button;
-    bool browser_created = false;
   };
 
   static constexpr int kRootPanelId = 99;
@@ -387,10 +385,8 @@ class BrowserWindow final : public CefWindowDelegate,
       return;
     }
 
-    for (const auto& tab : tabs_) {
-      if (!tab.browser_created) {
-        return;
-      }
+    if (created_browser_count_ < tabs_.size()) {
+      return;
     }
 
     const std::filesystem::path marker_path =
@@ -516,6 +512,7 @@ class BrowserWindow final : public CefWindowDelegate,
 
   const std::wstring profile_root_;
   int active_tab_index_ = 0;
+  size_t created_browser_count_ = 0;
   bool smoke_marker_written_ = false;
   CefRefPtr<CefWindow> window_;
   CefRefPtr<CefPanel> root_panel_;
