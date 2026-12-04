@@ -3,6 +3,7 @@
 
 #include "tests/cefsimple/simple_app.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
