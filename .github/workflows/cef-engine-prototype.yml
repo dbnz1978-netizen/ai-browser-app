@@ -113,8 +113,16 @@ jobs:
           }
 
           $output = Join-Path $cefRoots[0].FullName "tests/cefsimple/Release"
-          $cmakeCache = Get-Content "cef-build/CMakeCache.txt" -Raw
-          $sandboxCacheEntry = Select-String -Path "cef-build/CMakeCache.txt" -Pattern '^USE_SANDBOX:[^=]+=OFF
+          $sandboxCacheEntry = Select-String -Path "cef-build/CMakeCache.txt" -Pattern "USE_SANDBOX:.*=OFF"
+          if (-not $sandboxCacheEntry) {
+            throw "CEF smoke-test configuration must explicitly set USE_SANDBOX=OFF."
+          }
+          $cefsimpleProject = Join-Path $cefRoots[0].FullName "tests/cefsimple/cefsimple.vcxproj"
+          $projectText = Get-Content -LiteralPath $cefsimpleProject -Raw
+          if ($projectText -match "CEF_USE_BOOTSTRAP") {
+            throw "The no-sandbox CI executable unexpectedly enables the CEF bootstrap client mode."
+          }
+          $hostExecutable = Join-Path $output "cefsimple.exe"
           if (-not (Test-Path -LiteralPath $hostExecutable -PathType Leaf)) {
             throw "The CEF smoke-test executable was not built: $hostExecutable"
           }
