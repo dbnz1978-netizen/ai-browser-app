@@ -84,7 +84,10 @@ jobs:
               $appSource -notmatch 'include/views/cef_fill_layout\.h' -or
               $appSource -notmatch 'include/cef_request_context_handler\.h' -or
               $appSource -notmatch 'CefString\(&cookie\.name\)' -or
-              $appSource -notmatch 'CefString\(&cookie\.value\)') {
+              $appSource -notmatch 'CefString\(&cookie\.value\)' -or
+              $appSource -notmatch 'RunProfileManagerSmokeTestIfReady' -or
+              $appSource -notmatch 'profile-manager-search-matched-3' -or
+              $appSource -notmatch 'profile-manager-saved-') {
             throw "The CEF target source tree does not contain the AI Browser entrypoint, profile code, and CEF Views layout include."
           }
           Write-Host "[CEF-SOURCE] AI Browser CEF source replacement verified at $target"
@@ -132,6 +135,7 @@ jobs:
           $profileRoot = Join-Path $env:TEMP "ai-browser-cef-profile"
           $env:AI_BROWSER_CEF_PROFILE_ROOT = $profileRoot
           $env:AI_BROWSER_CEF_SMOKE_DYNAMIC_TABS = "1"
+          $env:AI_BROWSER_CEF_SMOKE_PROFILE_MANAGER = "1"
           $env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY = "1"
           Remove-Item -LiteralPath $profileRoot -Recurse -Force -ErrorAction SilentlyContinue
           $marker = Join-Path $profileRoot "cef-smoke.ready"
@@ -237,6 +241,8 @@ jobs:
             if ($smokeTrace -notmatch "profile-request-contexts-isolated-all-3") { throw "All three profile contexts were not independently isolated." }
             if ($smokeTrace -notmatch "browser-created-3") { throw "CEF did not create the third browser instance." }
             if ($smokeTrace -notmatch "profile-metadata-saved-3") { throw "The third profile metadata was not saved." }
+            if ($smokeTrace -notmatch "profile-manager-fields-written-3") { throw "Profile manager did not save edited fields." }
+            if ($smokeTrace -notmatch "profile-manager-search-matched-3" -or $smokeTrace -notmatch "profile-manager-search-cleared-3") { throw "Profile manager search/filter behavior failed." }
 
             $metadataPath = Join-Path $profileRoot "profiles.json"
             if (-not (Test-Path -LiteralPath $metadataPath -PathType Leaf)) { throw "Persistent profile metadata file is missing." }
@@ -245,8 +251,9 @@ jobs:
             if (@($profileState.profiles).Count -ne 3) { throw "Expected three saved profiles after creating the third account." }
             $savedThirdProfile = @($profileState.profiles | Where-Object { $_.id -eq 3 }) | Select-Object -First 1
             if (-not $savedThirdProfile) { throw "The third profile record is missing from profiles.json." }
-            if ($savedThirdProfile.name -ne "Аккаунт 3") { throw "The third profile name was not persisted correctly." }
-            if ($savedThirdProfile.color_index -lt 0 -or $savedThirdProfile.color_index -gt 5) { throw "The third profile color index is invalid." }
+            if ($savedThirdProfile.name -ne "Тестовый аккаунт 3") { throw "The edited third profile name was not persisted correctly." }
+            if ($savedThirdProfile.description -ne "Менеджер профилей CEF поиск и описание") { throw "The edited third profile description was not persisted correctly." }
+            if ($savedThirdProfile.color_index -ne 4) { throw "The edited third profile color was not persisted correctly." }
 
             foreach ($account in @("account-1", "account-2", "account-3")) {
               $path = Join-Path $profileRoot $account
@@ -262,6 +269,7 @@ jobs:
             Remove-Item Env:AI_BROWSER_CEF_PROFILE_ROOT -ErrorAction SilentlyContinue
             Remove-Item Env:AI_BROWSER_CEF_COOKIE_TEST_MODE -ErrorAction SilentlyContinue
             Remove-Item Env:AI_BROWSER_CEF_SMOKE_DYNAMIC_TABS -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_SMOKE_PROFILE_MANAGER -ErrorAction SilentlyContinue
             Remove-Item Env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY -ErrorAction SilentlyContinue
             if ($process) {
               $process.Refresh()
@@ -295,6 +303,7 @@ jobs:
           $env:AI_BROWSER_CEF_SMOKE_TEST = "1"
           $env:AI_BROWSER_CEF_PROFILE_ROOT = $profileRoot
           $env:AI_BROWSER_CEF_SMOKE_DYNAMIC_TABS = "1"
+          $env:AI_BROWSER_CEF_SMOKE_PROFILE_MANAGER = "1"
           $env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY = "1"
           $env:AI_BROWSER_CEF_COOKIE_TEST_MODE = "verify"
           $process = $null
@@ -331,6 +340,8 @@ jobs:
             if ($verifyTrace -notmatch "browser-created-1" -or $verifyTrace -notmatch "browser-created-2") { throw "Both profile browsers were not restored after restart." }
             if ($verifyTrace -notmatch "profile-list-loaded-3") { throw "Saved profile list was not loaded from disk after restart." }
             if ($verifyTrace -notmatch "profile-tab-loaded-3") { throw "Third profile was not restored from profiles.json after restart." }
+            if ($verifyTrace -notmatch "profile-manager-restored-3") { throw "Edited profile metadata was not restored by the profile manager." }
+            if ($verifyTrace -notmatch "profile-manager-search-matched-3" -or $verifyTrace -notmatch "profile-manager-search-cleared-3") { throw "Profile manager search did not work after restart." }
             if ($verifyTrace -notmatch "profile-request-contexts-isolated-all-3") { throw "All three profile contexts were not isolated after restart." }
             if ($verifyTrace -notmatch "browser-created-3") { throw "Third browser view was not restored after restart." }
             if (-not (Test-Path -LiteralPath (Join-Path $profileRoot "account-3") -PathType Container)) { throw "Third profile directory is missing after restart." }
@@ -339,7 +350,12 @@ jobs:
             $profileState = Get-Content -LiteralPath $metadataPath -Raw | ConvertFrom-Json
             if ($profileState.schema_version -ne 1 -or @($profileState.profiles).Count -ne 3) { throw "Persisted profile metadata is invalid after restart." }
             $restoredThirdProfile = @($profileState.profiles | Where-Object { $_.id -eq 3 }) | Select-Object -First 1
-            if (-not $restoredThirdProfile -or $restoredThirdProfile.name -ne "Аккаунт 3") { throw "Third profile metadata did not survive restart." }
+            if (-not $restoredThirdProfile -or
+                $restoredThirdProfile.name -ne "Тестовый аккаунт 3" -or
+                $restoredThirdProfile.description -ne "Менеджер профилей CEF поиск и описание" -or
+                $restoredThirdProfile.color_index -ne 4) {
+              throw "Edited profile name, description, or color did not survive restart."
+            }
 
             if (-not $process.WaitForExit(30000)) { throw "CEF verification process did not close cleanly after readiness." }
             if ($process.ExitCode -ne 0) { throw "CEF verification process exited with code $($process.ExitCode)." }
@@ -350,6 +366,7 @@ jobs:
             Remove-Item Env:AI_BROWSER_CEF_PROFILE_ROOT -ErrorAction SilentlyContinue
             Remove-Item Env:AI_BROWSER_CEF_COOKIE_TEST_MODE -ErrorAction SilentlyContinue
             Remove-Item Env:AI_BROWSER_CEF_SMOKE_DYNAMIC_TABS -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_SMOKE_PROFILE_MANAGER -ErrorAction SilentlyContinue
             Remove-Item Env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY -ErrorAction SilentlyContinue
             if ($process) {
               $process.Refresh()
