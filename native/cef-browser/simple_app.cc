@@ -590,14 +590,14 @@ class BrowserWindow final : public CefWindowDelegate,
   }
 
   static std::string GetCookieTestMode() {
-    wchar_t mode[16] = {};
-    const DWORD length = GetEnvironmentVariableW(
-        L"AI_BROWSER_CEF_COOKIE_TEST_MODE", mode,
-        static_cast<DWORD>(sizeof(mode) / sizeof(mode[0])));
-    if (length == 0 || length >= sizeof(mode) / sizeof(mode[0])) {
+    char mode[16] = {};
+    const DWORD length = GetEnvironmentVariableA(
+        "AI_BROWSER_CEF_COOKIE_TEST_MODE", mode,
+        static_cast<DWORD>(sizeof(mode)));
+    if (length == 0 || length >= sizeof(mode)) {
       return {};
     }
-    return std::string(mode, mode + length);
+    return std::string(mode, length);
   }
 
   static std::string ExpectedCookieValue(int profile_id) {
