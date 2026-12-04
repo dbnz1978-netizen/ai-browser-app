@@ -188,17 +188,24 @@ jobs:
           Import-Certificate -FilePath $certificatePath -CertStoreLocation 'Cert:\CurrentUser\TrustedPublisher' | Out-Null
           Write-Host "[SIGN] TrustedPublisher import completed."
 
-          # Import-Certificate hangs on the CurrentUser\\Root store on the hosted
-          # Windows runner. Use certutil directly with a hard process timeout.
-          Write-Host "[SIGN] Importing certificate into Root with certutil..."
+          # The bootstrap validates its code-signing chain. Import the ephemeral
+          # CI-only root into the machine store so WinVerifyTrust can resolve it.
+          # The hosted runner is disposable; this does not touch developer machines.
+          Write-Host "[SIGN] Importing temporary certificate into LocalMachine Root..."
           $certutil = Join-Path $env:WINDIR "System32/certutil.exe"
           $certutilStdout = Join-Path $env:TEMP "ai-browser-certutil-root.stdout.log"
           $certutilStderr = Join-Path $env:TEMP "ai-browser-certutil-root.stderr.log"
-          $certutilArguments = '-user -f -addstore Root "' + $certificatePath + '"'
+          $certutilArguments = '-f -addstore Root "' + $certificatePath + '"'
           $rootImport = Start-Process -FilePath $certutil -ArgumentList $certutilArguments -NoNewWindow -PassThru -RedirectStandardOutput $certutilStdout -RedirectStandardError $certutilStderr
           if (-not $rootImport.WaitForExit(120000)) {
+            if (Test-Path -LiteralPath $certutilStdout) {
+              Get-Content -LiteralPath $certutilStdout | ForEach-Object { Write-Host "[CERTUTIL] $_" }
+            }
+            if (Test-Path -LiteralPath $certutilStderr) {
+              Get-Content -LiteralPath $certutilStderr | ForEach-Object { Write-Host "[CERTUTIL-ERR] $_" }
+            }
             Stop-Process -Id $rootImport.Id -Force -ErrorAction SilentlyContinue
-            throw "certutil Root certificate import exceeded 120 seconds."
+            throw "certutil LocalMachine Root import exceeded 120 seconds."
           }
           $rootImport.Refresh()
           if (Test-Path -LiteralPath $certutilStdout) {
@@ -208,9 +215,13 @@ jobs:
             Get-Content -LiteralPath $certutilStderr | ForEach-Object { Write-Host "[CERTUTIL-ERR] $_" }
           }
           if ($rootImport.ExitCode -ne 0) {
-            throw "certutil Root certificate import failed with exit code $($rootImport.ExitCode)."
+            throw "certutil LocalMachine Root import failed with exit code $($rootImport.ExitCode)."
           }
-          Write-Host "[SIGN] Root import completed with certutil."
+          $trustedRoot = Get-ChildItem Cert:\\LocalMachine\\Root | Where-Object { $_.Thumbprint -eq $certificate.Thumbprint }
+          if (-not $trustedRoot) {
+            throw "Temporary signing certificate was not found in LocalMachine Root after import."
+          }
+          Write-Host "[SIGN] LocalMachine Root import completed and certificate is present."
 
           foreach ($name in $binaryNames) {
             $path = Join-Path $output $name
