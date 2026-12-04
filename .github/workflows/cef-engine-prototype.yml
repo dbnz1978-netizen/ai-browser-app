@@ -89,6 +89,8 @@ jobs:
               $appSource -notmatch 'profile-manager-search-matched-3' -or
               $appSource -notmatch 'profile-manager-backup-recovery-verified' -or
               $appSource -notmatch 'IsProfileManagerRecoverySmokeTestEnabled' -or
+              $appSource -notmatch 'AI_BROWSER_STORAGE_RESULT\|' -or
+              $appSource -notmatch 'AllProfileStorageTestsSucceeded' -or
               $appSource -notmatch 'profile-manager-saved-') {
             throw "The CEF target source tree does not contain the AI Browser entrypoint, profile code, and CEF Views layout include."
           }
@@ -494,4 +496,247 @@ jobs:
               if (-not $process.HasExited) { & "$env:WINDIR/System32/taskkill.exe" /PID $process.Id /T /F | Out-Null }
             }
           }
+
+      - name: Verify isolated web storage and service workers
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $roots = @(Get-ChildItem "cef-build/third_party/cef" -Directory -Filter "cef_binary_*_windows64")
+          if ($roots.Count -ne 1) { throw "Expected one extracted CEF distribution." }
+          $output = Join-Path $roots[0].FullName "tests/cefsimple/Release"
+          $exe = Join-Path $output "cefsimple.exe"
+          $profileRoot = Join-Path $env:TEMP "ai-browser-cef-profile"
+          $marker = Join-Path $profileRoot "cef-smoke.ready"
+          $trace = Join-Path $profileRoot "cef-smoke.trace"
+          $siteRoot = Join-Path $env:TEMP "ai-browser-cef-storage-site"
+          $serverLog = Join-Path $env:TEMP "ai-browser-cef-storage-server.log"
+          $serverErrorLog = Join-Path $env:TEMP "ai-browser-cef-storage-server-error.log"
+          $baseUrl = "http://127.0.0.1:18765/storage-test.html"
+          $server = $null
+          $process = $null
+
+          if (-not (Test-Path -LiteralPath (Join-Path $profileRoot "account-3") -PathType Container)) {
+            throw "Three persistent account profiles are required for storage isolation test."
+          }
+          if (-not (Test-Path -LiteralPath $trace -PathType Leaf)) {
+            throw "CEF smoke trace is missing before web storage test."
+          }
+
+          New-Item -ItemType Directory -Force -Path $siteRoot | Out-Null
+          $html = @'
+          <!doctype html>
+          <html lang="en">
+          <head><meta charset="utf-8"><title>AI Browser isolated storage probe</title></head>
+          <body><main id="status">Storage test running</main>
+          <script>
+          (() => {
+            const params = new URLSearchParams(location.search);
+            const mode = params.get("mode");
+            const profileId = Number(params.get("profile"));
+            const value = "ai-browser-storage-profile-" + profileId;
+            const dbName = "ai-browser-storage-isolation-probe";
+            const storeName = "probe";
+            const cacheName = "ai-browser-storage-isolation-probe";
+            const cacheRequest = new Request(new URL("/__ai_browser_storage_probe__", location.origin));
+
+            function report(result, detail) {
+              const safeDetail = String(detail || "").replace(/[\r\n|]/g, " ").slice(0, 160);
+              console.log("AI_BROWSER_STORAGE_RESULT|" + profileId + "|" + mode + "|" + result + "|" + safeDetail);
+              document.getElementById("status").textContent = result + ": " + safeDetail;
+            }
+
+            function openDatabase() {
+              return new Promise((resolve, reject) => {
+                const request = indexedDB.open(dbName, 1);
+                request.onupgradeneeded = () => {
+                  if (!request.result.objectStoreNames.contains(storeName)) {
+                    request.result.createObjectStore(storeName);
+                  }
+                };
+                request.onsuccess = () => resolve(request.result);
+                request.onerror = () => reject(request.error || new Error("IndexedDB open failed"));
+                request.onblocked = () => reject(new Error("IndexedDB open blocked"));
+              });
+            }
+
+            function writeIndexedDb(db) {
+              return new Promise((resolve, reject) => {
+                const tx = db.transaction(storeName, "readwrite");
+                tx.objectStore(storeName).put(value, "profile-value");
+                tx.oncomplete = resolve;
+                tx.onerror = () => reject(tx.error || new Error("IndexedDB write failed"));
+                tx.onabort = () => reject(tx.error || new Error("IndexedDB write aborted"));
+              });
+            }
+
+            function readIndexedDb(db) {
+              return new Promise((resolve, reject) => {
+                const tx = db.transaction(storeName, "readonly");
+                const request = tx.objectStore(storeName).get("profile-value");
+                request.onsuccess = () => resolve(request.result);
+                request.onerror = () => reject(request.error || new Error("IndexedDB read failed"));
+              });
+            }
+
+            async function run() {
+              if (!Number.isInteger(profileId) || profileId < 1 || profileId > 3) {
+                throw new Error("Invalid profile identifier");
+              }
+              if (mode !== "write" && mode !== "verify") {
+                throw new Error("Invalid storage test mode");
+              }
+
+              if (mode === "write") {
+                localStorage.setItem("ai-browser-storage-probe", value);
+                const db = await openDatabase();
+                await writeIndexedDb(db);
+                db.close();
+
+                const registration = await navigator.serviceWorker.register(
+                  "/storage-test-sw.js?profile=" + profileId, { scope: "/" });
+                const ready = await navigator.serviceWorker.ready;
+                if (!ready.active || !registration.active) {
+                  throw new Error("Service Worker did not become active");
+                }
+                if (!ready.active.scriptURL.includes("profile=" + profileId)) {
+                  throw new Error("Service Worker registration belongs to another profile");
+                }
+
+                const cache = await caches.open(cacheName);
+                await cache.put(cacheRequest, new Response(value, {
+                  headers: { "Content-Type": "text/plain" }
+                }));
+                const cached = await cache.match(cacheRequest);
+                if (!cached || (await cached.text()) !== value) {
+                  throw new Error("CacheStorage write/read mismatch");
+                }
+              } else {
+                if (localStorage.getItem("ai-browser-storage-probe") !== value) {
+                  throw new Error("localStorage value missing or shared with another profile");
+                }
+
+                const db = await openDatabase();
+                const stored = await readIndexedDb(db);
+                db.close();
+                if (stored !== value) {
+                  throw new Error("IndexedDB value missing or shared with another profile");
+                }
+
+                const registration = await navigator.serviceWorker.getRegistration("/");
+                if (!registration || !registration.active ||
+                    !registration.active.scriptURL.includes("profile=" + profileId)) {
+                  throw new Error("Persistent Service Worker registration missing or shared");
+                }
+
+                const cache = await caches.open(cacheName);
+                const cached = await cache.match(cacheRequest);
+                if (!cached || (await cached.text()) !== value) {
+                  throw new Error("Persistent CacheStorage value missing or shared");
+                }
+              }
+
+              report("OK", "profile " + profileId + " " + mode + " verified");
+            }
+
+            run().catch(error => report("FAIL", error && error.message ? error.message : error));
+          })();
+          </script></body></html>
+          '@
+          $serviceWorker = @'
+          self.addEventListener("install", event => event.waitUntil(self.skipWaiting()));
+          self.addEventListener("activate", event => event.waitUntil(self.clients.claim()));
+          self.addEventListener("fetch", event => {
+            const url = new URL(event.request.url);
+            if (url.pathname === "/__ai_browser_service_worker_probe__") {
+              const profileId = new URL(self.location.href).searchParams.get("profile");
+              event.respondWith(new Response("ai-browser-service-worker-profile-" + profileId, {
+                headers: { "Content-Type": "text/plain" }
+              }));
+            }
+          });
+          '@
+          Set-Content -LiteralPath (Join-Path $siteRoot "storage-test.html") -Value $html -Encoding utf8
+          Set-Content -LiteralPath (Join-Path $siteRoot "storage-test-sw.js") -Value $serviceWorker -Encoding utf8
+
+          try {
+            $server = Start-Process -FilePath "python" -ArgumentList @(
+              "-m", "http.server", "18765", "--bind", "127.0.0.1", "--directory", $siteRoot
+            ) -PassThru -WindowStyle Hidden -RedirectStandardOutput $serverLog -RedirectStandardError $serverErrorLog
+
+            $serverReady = $false
+            for ($attempt = 0; $attempt -lt 20; $attempt++) {
+              Start-Sleep -Milliseconds 500
+              try {
+                $response = Invoke-WebRequest -Uri $baseUrl -UseBasicParsing -TimeoutSec 2
+                if ($response.StatusCode -eq 200) { $serverReady = $true; break }
+              } catch {}
+              if ($server.HasExited) { throw "Local storage test server exited unexpectedly." }
+            }
+            if (-not $serverReady) { throw "Local storage test server did not become ready." }
+
+            foreach ($phase in @("write", "verify")) {
+              $traceCount = @(Get-Content -LiteralPath $trace).Count
+              Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
+              $env:AI_BROWSER_CEF_SMOKE_TEST = "1"
+              $env:AI_BROWSER_CEF_PROFILE_ROOT = $profileRoot
+              $env:AI_BROWSER_CEF_SMOKE_DYNAMIC_TABS = "1"
+              $env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY = "1"
+              $env:AI_BROWSER_CEF_STORAGE_TEST_MODE = $phase
+              $env:AI_BROWSER_CEF_STORAGE_TEST_URL = $baseUrl
+
+              Write-Host "[CEF-STORAGE] Starting three-profile $phase phase."
+              $process = Start-Process -FilePath $exe -WorkingDirectory $output -PassThru
+              $ready = $false
+              for ($attempt = 0; $attempt -lt 45; $attempt++) {
+                Start-Sleep -Seconds 1
+                if (Test-Path -LiteralPath $marker -PathType Leaf) { $ready = $true; break }
+                $process.Refresh()
+                if ($process.HasExited) {
+                  throw "CEF $phase phase exited before storage tests completed (code $($process.ExitCode))."
+                }
+              }
+
+              if (-not $ready) {
+                if (Test-Path -LiteralPath $trace -PathType Leaf) {
+                  Write-Host "[CEF-STORAGE] Trace tail after $phase phase:"
+                  Get-Content -LiteralPath $trace -Tail 100 | Write-Host
+                }
+                if (Test-Path -LiteralPath $serverErrorLog -PathType Leaf) {
+                  Write-Host "[CEF-STORAGE] Local server error log:"
+                  Get-Content -LiteralPath $serverErrorLog -Tail 40 | Write-Host
+                }
+                throw "CEF $phase phase did not complete localStorage, IndexedDB, Service Worker, and CacheStorage checks."
+              }
+
+              $phaseTrace = (Get-Content -LiteralPath $trace | Select-Object -Skip $traceCount) -join [Environment]::NewLine
+              foreach ($profileId in 1..3) {
+                $requiredMarker = "profile-storage-$phase-verified-$profileId"
+                if ($phaseTrace -notmatch [regex]::Escape($requiredMarker)) {
+                  throw "Storage trace is missing marker: $requiredMarker"
+                }
+              }
+
+              if (-not $process.WaitForExit(30000)) { throw "CEF $phase phase did not close cleanly." }
+              if ($process.ExitCode -ne 0) { throw "CEF $phase phase exited with code $($process.ExitCode)." }
+              Write-Host "[CEF-STORAGE] Three profiles passed the $phase phase."
+              $process = $null
+            }
+          }
+          finally {
+            Remove-Item Env:AI_BROWSER_CEF_SMOKE_TEST -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_PROFILE_ROOT -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_SMOKE_DYNAMIC_TABS -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_STORAGE_TEST_MODE -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_STORAGE_TEST_URL -ErrorAction SilentlyContinue
+            if ($process) {
+              $process.Refresh()
+              if (-not $process.HasExited) { & "$env:WINDIR/System32/taskkill.exe" /PID $process.Id /T /F | Out-Null }
+            }
+            if ($server) {
+              $server.Refresh()
+              if (-not $server.HasExited) { & "$env:WINDIR/System32/taskkill.exe" /PID $server.Id /T /F | Out-Null }
+            }
+          }
+
 

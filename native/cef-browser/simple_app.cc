@@ -594,6 +594,83 @@ class BrowserWindow final : public CefWindowDelegate,
     }
   }
 
+  bool OnConsoleMessage(CefRefPtr<CefBrowser> browser,
+                        cef_log_severity_t level,
+                        const CefString& message,
+                        const CefString& source,
+                        int line) override {
+    CEF_REQUIRE_UI_THREAD();
+    const std::string text = message.ToString();
+    const std::string prefix = "AI_BROWSER_STORAGE_RESULT|";
+    if (text.rfind(prefix, 0) != 0) {
+      return false;
+    }
+
+    const size_t profile_end = text.find('|', prefix.size());
+    const size_t mode_end =
+        profile_end == std::string::npos
+            ? std::string::npos
+            : text.find('|', profile_end + 1);
+    const size_t result_end =
+        mode_end == std::string::npos
+            ? std::string::npos
+            : text.find('|', mode_end + 1);
+    if (profile_end == std::string::npos ||
+        mode_end == std::string::npos ||
+        result_end == std::string::npos) {
+      profile_storage_test_failed_ = true;
+      WriteSmokeTrace(profile_root_, "profile-storage-result-malformed");
+      WriteSmokeReadyMarker();
+      return false;
+    }
+
+    int reported_profile_id = 0;
+    try {
+      reported_profile_id =
+          std::stoi(text.substr(prefix.size(), profile_end - prefix.size()));
+    } catch (...) {
+      profile_storage_test_failed_ = true;
+      WriteSmokeTrace(profile_root_, "profile-storage-result-profile-id-invalid");
+      WriteSmokeReadyMarker();
+      return false;
+    }
+
+    const std::string reported_mode =
+        text.substr(profile_end + 1, mode_end - profile_end - 1);
+    const std::string result =
+        text.substr(mode_end + 1, result_end - mode_end - 1);
+    const std::string detail = text.substr(result_end + 1);
+    const int tab_index = FindTab(browser);
+    if (tab_index < 0 ||
+        tabs_[tab_index].id != reported_profile_id ||
+        reported_mode != GetStorageTestMode() ||
+        (reported_mode != "write" && reported_mode != "verify")) {
+      profile_storage_test_failed_ = true;
+      WriteSmokeTrace(profile_root_,
+                      "profile-storage-result-context-mismatch");
+      WriteSmokeReadyMarker();
+      return false;
+    }
+
+    Tab& tab = tabs_[tab_index];
+    tab.storage_test_completed = true;
+    tab.storage_test_succeeded = result == "OK";
+    if (tab.storage_test_succeeded) {
+      WriteSmokeTrace(
+          profile_root_,
+          "profile-storage-" + reported_mode + "-verified-" +
+              std::to_string(reported_profile_id));
+    } else {
+      profile_storage_test_failed_ = true;
+      WriteSmokeTrace(
+          profile_root_,
+          "profile-storage-" + reported_mode + "-failed-" +
+              std::to_string(reported_profile_id) + "-" + detail);
+    }
+    WriteSmokeReadyMarker();
+    return false;
+  }
+
   void OnProfileCookieManagerReady(int profile_id) {
     CEF_REQUIRE_UI_THREAD();
     Tab* tab = FindTabById(profile_id);
@@ -727,6 +804,8 @@ class BrowserWindow final : public CefWindowDelegate,
     bool cookie_flush_completed = false;
     bool cookie_visit_completed = false;
     bool cookie_operation_succeeded = false;
+    bool storage_test_completed = false;
+    bool storage_test_succeeded = false;
     CefRefPtr<CefRequestContext> request_context;
     CefRefPtr<ProfileRequestContextHandler> request_context_handler;
     CefRefPtr<CefCookieManager> cookie_manager;
@@ -1149,6 +1228,57 @@ class BrowserWindow final : public CefWindowDelegate,
       return {};
     }
     return std::string(mode, length);
+  }
+
+  static std::string GetStorageTestMode() {
+    char mode[16] = {};
+    const DWORD length = GetEnvironmentVariableA(
+        "AI_BROWSER_CEF_STORAGE_TEST_MODE", mode,
+        static_cast<DWORD>(sizeof(mode)));
+    if (length == 0 || length >= sizeof(mode)) {
+      return {};
+    }
+    return std::string(mode, length);
+  }
+
+  static std::string GetStorageTestBaseUrl() {
+    char url[2048] = {};
+    const DWORD length = GetEnvironmentVariableA(
+        "AI_BROWSER_CEF_STORAGE_TEST_URL", url,
+        static_cast<DWORD>(sizeof(url)));
+    if (length == 0 || length >= sizeof(url)) {
+      return {};
+    }
+    return std::string(url, length);
+  }
+
+  bool IsStorageTestEnabled() const {
+    const std::string mode = GetStorageTestMode();
+    return mode == "write" || mode == "verify";
+  }
+
+  CefString GetInitialUrlForProfile(int profile_id) const {
+    if (!IsStorageTestEnabled()) {
+      return CefString(L"about:blank");
+    }
+    const std::string base_url = GetStorageTestBaseUrl();
+    if (base_url.rfind("http://127.0.0.1:", 0) != 0 &&
+        base_url.rfind("http://localhost:", 0) != 0) {
+      return CefString(L"about:blank");
+    }
+    const std::string separator =
+        base_url.find('?') == std::string::npos ? "?" : "&";
+    return CefString(base_url + separator + "mode=" + GetStorageTestMode() +
+                     "&profile=" + std::to_string(profile_id));
+  }
+
+  bool AllProfileStorageTestsSucceeded() const {
+    return !tabs_.empty() &&
+           std::all_of(tabs_.begin(), tabs_.end(),
+                       [](const Tab& tab) {
+                         return tab.storage_test_completed &&
+                                tab.storage_test_succeeded;
+                       });
   }
 
   static std::string ExpectedCookieValue(int profile_id) {
@@ -1747,7 +1877,10 @@ class BrowserWindow final : public CefWindowDelegate,
     }
 
     CefBrowserSettings browser_settings;
-    const CefString initial_url = L"about:blank";
+    if (IsStorageTestEnabled() && GetStorageTestBaseUrl().empty()) {
+      profile_storage_test_failed_ = true;
+      WriteSmokeTrace(profile_root_, "profile-storage-test-url-missing");
+    }
     int activation_index = -1;
     bool created_any_browser_view = false;
 
@@ -1757,6 +1890,7 @@ class BrowserWindow final : public CefWindowDelegate,
         continue;
       }
 
+      const CefString initial_url = GetInitialUrlForProfile(tab.id);
       tab.browser_view = CefBrowserView::CreateBrowserView(
           this, initial_url, browser_settings, nullptr, tab.request_context, this);
       if (!tab.browser_view) {
@@ -1849,7 +1983,10 @@ class BrowserWindow final : public CefWindowDelegate,
         !cookie_flow_complete_ || cookie_test_failed_ ||
         profile_metadata_save_failed_ ||
         (IsProfileManagerSmokeTestEnabled() &&
-         (!profile_manager_smoke_completed_ || profile_manager_smoke_failed_))) {
+         (!profile_manager_smoke_completed_ || profile_manager_smoke_failed_)) ||
+        (IsStorageTestEnabled() &&
+         (profile_storage_test_failed_ ||
+          !AllProfileStorageTestsSucceeded()))) {
       return;
     }
 
@@ -2019,6 +2156,7 @@ class BrowserWindow final : public CefWindowDelegate,
   bool profile_metadata_save_failed_ = false;
   bool profile_manager_smoke_completed_ = false;
   bool profile_manager_smoke_failed_ = false;
+  bool profile_storage_test_failed_ = false;
   int profile_editor_color_index_ = 0;
   int next_profile_id_ = 3;
   std::vector<ProfileMetadata> profile_metadata_;
