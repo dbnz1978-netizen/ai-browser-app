@@ -138,6 +138,7 @@ jobs:
 
           Remove-Item -LiteralPath $marker,$trace,$startupTrace,$log,$tempTrace -Force -ErrorAction SilentlyContinue
           $env:AI_BROWSER_CEF_SMOKE_TEST = "1"
+          $env:AI_BROWSER_CEF_COOKIE_TEST_MODE = "write"
           $process = $null
           try {
             Write-Host "[CEF-TEST] Starting CI-only CEF application: $exe"
@@ -222,6 +223,8 @@ jobs:
             }
 
             $smokeTrace = Get-Content -LiteralPath $trace -Raw
+            if ($smokeTrace -notmatch "cookie-write-flushed") { throw "CEF did not persist both test cookies to disk." }
+            if ($smokeTrace -notmatch "profile-cookie-set-1" -or $smokeTrace -notmatch "profile-cookie-set-2") { throw "CEF did not set a cookie in each profile." }
             if ($smokeTrace -notmatch "profile-context-initialized-1" -or $smokeTrace -notmatch "profile-context-initialized-2") { throw "CEF did not initialize both profile contexts." }
             if ($smokeTrace -notmatch "profile-request-contexts-isolated") { throw "CEF account contexts are not isolated." }
             if ($smokeTrace -notmatch "both-profile-browser-views-created") { throw "CEF did not attach both browser views." }
@@ -237,6 +240,75 @@ jobs:
           finally {
             Remove-Item Env:AI_BROWSER_CEF_SMOKE_TEST -ErrorAction SilentlyContinue
             Remove-Item Env:AI_BROWSER_CEF_PROFILE_ROOT -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_COOKIE_TEST_MODE -ErrorAction SilentlyContinue
+            if ($process) {
+              $process.Refresh()
+              if (-not $process.HasExited) { & "$env:WINDIR/System32/taskkill.exe" /PID $process.Id /T /F | Out-Null }
+            }
+          }
+
+      - name: Restart CEF and verify profile cookies persist
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $roots = @(Get-ChildItem "cef-build/third_party/cef" -Directory -Filter "cef_binary_*_windows64")
+          if ($roots.Count -ne 1) { throw "Expected one extracted CEF distribution." }
+          $output = Join-Path $roots[0].FullName "tests/cefsimple/Release"
+          $exe = Join-Path $output "cefsimple.exe"
+          $profileRoot = Join-Path $env:TEMP "ai-browser-cef-profile"
+          $marker = Join-Path $profileRoot "cef-smoke.ready"
+          $trace = Join-Path $profileRoot "cef-smoke.trace"
+          $log = Join-Path $output "data/user-data/cef-prototype/cef.log"
+
+          if (-not (Test-Path -LiteralPath $profileRoot -PathType Container)) { throw "Profile root from the first process is missing." }
+          if (-not (Test-Path -LiteralPath $trace -PathType Leaf)) { throw "Cookie write trace from the first process is missing." }
+          $writeTrace = Get-Content -LiteralPath $trace -Raw
+          if ($writeTrace -notmatch "cookie-write-flushed") { throw "The first process did not flush both profile cookie stores." }
+
+          # Remove only the readiness marker. Keep both profile folders and
+          # their cookie stores so the second process tests real disk recovery.
+          Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
+          $env:AI_BROWSER_CEF_SMOKE_TEST = "1"
+          $env:AI_BROWSER_CEF_PROFILE_ROOT = $profileRoot
+          $env:AI_BROWSER_CEF_COOKIE_TEST_MODE = "verify"
+          $process = $null
+          try {
+            Write-Host "[CEF-COOKIE] Restarting application to verify on-disk cookies."
+            $process = Start-Process -FilePath $exe -WorkingDirectory $output -PassThru
+            Write-Host "[CEF-COOKIE] Restarted PID=$($process.Id)"
+            $ready = $false
+            for ($attempt = 0; $attempt -lt 45; $attempt++) {
+              Start-Sleep -Seconds 1
+              $process.Refresh()
+              if ($process.HasExited) { throw "CEF verification process exited early with code $($process.ExitCode)." }
+              if (Test-Path -LiteralPath $marker -PathType Leaf) { $ready = $true; break }
+            }
+
+            if (-not $ready) {
+              if (Test-Path -LiteralPath $trace -PathType Leaf) {
+                Write-Host "[CEF-COOKIE] Cookie verification trace:"
+                Get-Content -LiteralPath $trace -Tail 100 | Write-Host
+              }
+              if (Test-Path -LiteralPath $log -PathType Leaf) {
+                Write-Host "[CEF-COOKIE] CEF log tail:"
+                Get-Content -LiteralPath $log -Tail 80 | Write-Host
+              }
+              throw "CEF did not finish cookie persistence verification after restart."
+            }
+
+            $verifyTrace = Get-Content -LiteralPath $trace -Raw
+            if ($verifyTrace -notmatch "profile-cookie-manager-ready-1" -or $verifyTrace -notmatch "profile-cookie-manager-ready-2") { throw "Cookie managers for both profiles were not ready after restart." }
+            if ($verifyTrace -notmatch "profile-cookie-verified-1" -or $verifyTrace -notmatch "profile-cookie-verified-2") { throw "The two profile cookies were not independently recovered." }
+            if ($verifyTrace -notmatch "cookie-persistence-verified") { throw "Cookie values were not verified after restart." }
+            if ($verifyTrace -notmatch "profile-request-contexts-isolated") { throw "Profile contexts were not isolated after restart." }
+            if ($verifyTrace -notmatch "browser-created-1" -or $verifyTrace -notmatch "browser-created-2") { throw "Both profile browsers were not restored after restart." }
+
+            Write-Host "[CEF-COOKIE] Both independent profile cookies survived a full application restart."
+          }
+          finally {
+            Remove-Item Env:AI_BROWSER_CEF_SMOKE_TEST -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_PROFILE_ROOT -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_COOKIE_TEST_MODE -ErrorAction SilentlyContinue
             if ($process) {
               $process.Refresh()
               if (-not $process.HasExited) { & "$env:WINDIR/System32/taskkill.exe" /PID $process.Id /T /F | Out-Null }
