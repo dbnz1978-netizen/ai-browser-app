@@ -267,6 +267,7 @@ class BrowserWindow final : public CefWindowDelegate,
 
     profile_search_field_ = CefTextfield::CreateTextfield(this);
     profile_search_field_->SetID(kProfileSearchFieldId);
+    profile_search_field_->SetFocusable(true);
     profile_search_field_->SetPlaceholderText(
         L"Поиск аккаунта по названию или описанию");
     profile_find_button_ = CreateButton(L"Найти", kProfileFindButtonId);
@@ -853,18 +854,36 @@ class BrowserWindow final : public CefWindowDelegate,
       return;
     }
 
-    // Replace the selected range with empty text instead of relying only on
-    // SetText(L""). This also exercises the same user-editing path used by
-    // the native CEF textfield when the visible Reset button is pressed.
-    profile_search_field_->SelectAll(false);
-    profile_search_field_->InsertOrReplaceText(CefString(std::wstring()));
+    // Filtering may activate a browser view and move focus away from the
+    // search field. Restore focus before clearing so the visible control and
+    // its search query are reset together.
+    if (!profile_search_field_->IsFocusable()) {
+      profile_search_field_->SetFocusable(true);
+    }
+    profile_search_field_->RequestFocus();
+    profile_search_field_->SetText(CefString(std::wstring()));
     profile_search_field_->ClearSelection();
 
-    const std::wstring cleared_text =
+    std::wstring cleared_text =
         profile_search_field_->GetText().ToWString();
+    if (!cleared_text.empty()) {
+      // CEF Views can defer focus changes while the containing window is not
+      // active. Use the textfield selection/edit path as a guarded fallback.
+      profile_search_field_->SelectAll(false);
+      if (profile_search_field_->HasSelection()) {
+        profile_search_field_->InsertOrReplaceText(CefString(std::wstring()));
+        profile_search_field_->ClearSelection();
+      }
+      cleared_text = profile_search_field_->GetText().ToWString();
+    }
+
     WriteSmokeTrace(profile_root_,
                     "profile-manager-search-clear-text-length-" +
                         std::to_string(cleared_text.size()));
+    WriteSmokeTrace(profile_root_,
+                    profile_search_field_->HasFocus()
+                        ? "profile-manager-search-field-focused"
+                        : "profile-manager-search-field-not-focused");
   }
 
   int ApplyProfileFilter() {
