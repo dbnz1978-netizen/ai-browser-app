@@ -114,8 +114,220 @@ jobs:
 
           $output = Join-Path $cefRoots[0].FullName "tests/cefsimple/Release"
           $cmakeCache = Get-Content "cef-build/CMakeCache.txt" -Raw
-          if ($cmakeCache -notmatch "(?m)^USE_SANDBOX:BOOL=OFF$") {
+          $sandboxCacheEntry = Select-String -Path "cef-build/CMakeCache.txt" -Pattern '^USE_SANDBOX:[^=]+=OFF
+          if (-not (Test-Path -LiteralPath $hostExecutable -PathType Leaf)) {
+            throw "The CEF smoke-test executable was not built: $hostExecutable"
+          }
+          if (Test-Path -LiteralPath (Join-Path $output "cefsimple.dll") -PathType Leaf) {
+            throw "Unexpected bootstrap client DLL found in the no-sandbox CI build."
+          }
+          Write-Host "[CEF-TEST-MODE] Standard CEF executable build confirmed; sandbox disabled for CI integration tests only."
+
+          $requiredFiles = @(
+            "cefsimple.exe",
+            "chrome_elf.dll",
+            "libcef.dll",
+            "icudtl.dat",
+            "resources.pak"
+          )
+
+          foreach ($name in $requiredFiles) {
+            $file = Join-Path $output $name
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+              throw "Required CEF runtime file is missing: $file"
+            }
+            $info = Get-Item -LiteralPath $file
+            if ($info.Length -le 0) {
+              throw "Required CEF runtime file is empty: $file"
+            }
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant()
+            $line = "- $name — $($info.Length) bytes — SHA-256: $hash"
+            $line | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            Write-Host $line
+          }
+
+          $locales = Join-Path $output "locales"
+          if (-not (Test-Path -LiteralPath $locales -PathType Container)) {
+            throw "CEF locales directory is missing."
+          }
+          $localeFiles = @(Get-ChildItem -Path $locales -Filter "*.pak" -File)
+          if ($localeFiles.Count -eq 0) {
+            throw "CEF locale resources were not copied."
+          }
+          "CEF locale files: $($localeFiles.Count)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+          "CEF Chromium runtime and AI Browser host files are present." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+
+
+      - name: Smoke test startup of two independent CEF browser contexts
+        shell: pwsh
+        run: |
+          $cefRoots = @(Get-ChildItem -Path "cef-build/third_party/cef" -Directory -Filter "cef_binary_*_windows64")
+          if ($cefRoots.Count -ne 1) {
+            throw "Expected one extracted Windows x64 CEF distribution, found $($cefRoots.Count)."
+          }
+
+          $output = Join-Path $cefRoots[0].FullName "tests/cefsimple/Release"
+          $exe = Join-Path $output "cefsimple.exe"
+          $profileRoot = Join-Path $output "data/session-data/cef-profiles/root"
+          $marker = Join-Path $profileRoot "cef-smoke.ready"
+          $trace = Join-Path $profileRoot "cef-smoke.trace"
+          $startupTrace = Join-Path $output "data/user-data/cef-prototype/cef-startup.trace"
+          $log = Join-Path $output "data/user-data/cef-prototype/cef.log"
+          Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
+          Remove-Item -LiteralPath $trace -Force -ErrorAction SilentlyContinue
+          Remove-Item -LiteralPath $startupTrace -Force -ErrorAction SilentlyContinue
+          $env:AI_BROWSER_CEF_SMOKE_TEST = "1"
+          $process = $null
+
+          try {
+            Write-Host "[CEF-TEST-MODE] Launching the compiled CEF sample executable directly (sandbox disabled for CI only)."
+            $process = Start-Process -FilePath $exe -WorkingDirectory $output -PassThru
+
+            $ready = $false
+            for ($attempt = 0; $attempt -lt 35; $attempt++) {
+              Start-Sleep -Seconds 1
+              $process.Refresh()
+
+              if ($process.HasExited) {
+                if (Test-Path -LiteralPath $startupTrace -PathType Leaf) {
+                  Write-Host "CEF entrypoint trace:"
+                  Get-Content -LiteralPath $startupTrace -Tail 80 | Write-Host
+                }
+                if (Test-Path -LiteralPath $trace -PathType Leaf) {
+                  Write-Host "CEF browser trace:"
+                  Get-Content -LiteralPath $trace -Tail 80 | Write-Host
+                }
+                if (Test-Path -LiteralPath $log -PathType Leaf) {
+                  Write-Host "CEF log:"
+                  Get-Content -LiteralPath $log -Tail 40 | Write-Host
+                }
+                throw "CEF application exited before creating both browser contexts. Exit code: $($process.ExitCode)."
+              }
+
+              if (Test-Path -LiteralPath $marker -PathType Leaf) {
+                $ready = $true
+                break
+              }
+            }
+
+            if (-not $ready) {
+              # Capture the CEF process state before terminating it.
+              $process.Refresh()
+              Write-Host "[CEF-DIAG] PID=$($process.Id) HasExited=$($process.HasExited) MainWindowHandle=$($process.MainWindowHandle) MainWindowTitle='$($process.MainWindowTitle)'"
+              try {
+                $liveProcess = Get-Process -Id $process.Id -ErrorAction Stop
+                $moduleNames = @($liveProcess.Modules | ForEach-Object { $_.ModuleName })
+                Write-Host "[CEF-DIAG] Loaded modules: $($moduleNames -join ', ')"
+                Write-Host "[CEF-DIAG] libcef loaded: $($moduleNames -contains 'libcef.dll')"
+              } catch {
+                Write-Host "[CEF-DIAG] Could not enumerate modules: $($_.Exception.Message)"
+              }
+
+              try {
+                $processSnapshot = Get-CimInstance Win32_Process -Filter "ProcessId=$($process.Id)"
+                Write-Host "[CEF-DIAG] CommandLine=$($processSnapshot.CommandLine)"
+                $children = @(Get-CimInstance Win32_Process | Where-Object { $_.ParentProcessId -eq $process.Id })
+                foreach ($child in $children) {
+                  Write-Host "[CEF-DIAG] Child PID=$($child.ProcessId) Name=$($child.Name) CommandLine=$($child.CommandLine)"
+                }
+              } catch {
+                Write-Host "[CEF-DIAG] WMI process snapshot failed: $($_.Exception.Message)"
+              }
+
+              try {
+                Add-Type -TypeDefinition @'
+          using System;
+          using System.Collections.Generic;
+          using System.Text;
+          using System.Runtime.InteropServices;
+          public static class AiBrowserWindowDiagnostics {
+            private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+            [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
+            [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int maxCount);
+            [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
+            public static string[] GetTitles(int targetPid) {
+              var titles = new List<string>();
+              EnumWindows((hWnd, lParam) => {
+                uint pid;
+                GetWindowThreadProcessId(hWnd, out pid);
+                if (pid == (uint)targetPid && IsWindowVisible(hWnd)) {
+                  var text = new StringBuilder(1024);
+                  GetWindowText(hWnd, text, text.Capacity);
+                  titles.Add("HWND=" + hWnd + " TITLE=" + text.ToString());
+                }
+                return true;
+              }, IntPtr.Zero);
+              return titles.ToArray();
+            }
+          }
+          '@ -ErrorAction Stop
+                $windowTitles = [AiBrowserWindowDiagnostics]::GetTitles($process.Id)
+                foreach ($windowTitle in $windowTitles) {
+                  Write-Host "[CEF-DIAG] Window $windowTitle"
+                }
+                if ($windowTitles.Count -eq 0) {
+                  Write-Host "[CEF-DIAG] No visible top-level windows owned by the CEF application process."
+                }
+              } catch {
+                Write-Host "[CEF-DIAG] Window enumeration failed: $($_.Exception.Message)"
+              }
+
+              if (Test-Path -LiteralPath $startupTrace -PathType Leaf) {
+                Write-Host "CEF entrypoint trace:"
+                Get-Content -LiteralPath $startupTrace -Tail 80 | Write-Host
+              }
+              if (Test-Path -LiteralPath $trace -PathType Leaf) {
+                Write-Host "CEF browser trace:"
+                Get-Content -LiteralPath $trace -Tail 80 | Write-Host
+              }
+              if (Test-Path -LiteralPath $log -PathType Leaf) {
+                Write-Host "CEF log:"
+                Get-Content -LiteralPath $log -Tail 40 | Write-Host
+              }
+              throw "CEF did not initialize both browser contexts within 35 seconds."
+            }
+
+            $smokeTrace = Get-Content -LiteralPath $trace -Raw
+            if ($smokeTrace -notmatch "profile-request-contexts-isolated") {
+              throw "CEF request contexts did not confirm independent storage."
+            }
+            if ($smokeTrace -notmatch "browser-created-1" -or $smokeTrace -notmatch "browser-created-2") {
+              throw "CEF did not report creation of both account browsers."
+            }
+
+            foreach ($profile in @("account-1", "account-2")) {
+              $profilePath = Join-Path $profileRoot $profile
+              if (-not (Test-Path -LiteralPath $profilePath -PathType Container)) {
+                throw "Persistent account profile was not created: $profilePath"
+              }
+            }
+
+            "CEF startup smoke test: two independent BrowserViews created successfully." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            Write-Host "Both independent CEF browser contexts started."
+          }
+          finally {
+            Remove-Item Env:AI_BROWSER_CEF_SMOKE_TEST -ErrorAction SilentlyContinue
+            if ($process) {
+              $process.Refresh()
+              if (-not $process.HasExited) {
+                & "$env:WINDIR\System32\taskkill.exe" /PID $process.Id /T /F | Out-Null
+              }
+            }
+          }
+
+      # No Actions artifact is uploaded; the build does not use temporary
+      # artifact storage and does not change the preview release.
+
+          if (-not $sandboxCacheEntry) {
             throw "CEF smoke-test configuration must explicitly set USE_SANDBOX=OFF."
+          }
+          $cefsimpleProject = Join-Path $cefRoots[0].FullName "tests/cefsimple/cefsimple.vcxproj"
+          $projectText = Get-Content -LiteralPath $cefsimpleProject -Raw
+          if ($projectText -match "CEF_USE_BOOTSTRAP") {
+            throw "The no-sandbox CI executable unexpectedly enables the CEF bootstrap client mode."
           }
           $hostExecutable = Join-Path $output "cefsimple.exe"
           if (-not (Test-Path -LiteralPath $hostExecutable -PathType Leaf)) {
