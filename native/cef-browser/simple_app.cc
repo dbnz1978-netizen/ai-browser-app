@@ -4,6 +4,7 @@
 #include "tests/cefsimple/simple_app.h"
 
 #include <algorithm>
+#include <cwctype>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -37,12 +38,21 @@ constexpr int kTabsBarId = 100;
 constexpr int kNavigationBarId = 101;
 constexpr int kContentPanelId = 102;
 constexpr int kAddressFieldId = 103;
+constexpr int kProfileSearchPanelId = 104;
+constexpr int kProfileEditorPanelId = 105;
+constexpr int kProfileSearchFieldId = 106;
+constexpr int kProfileNameFieldId = 107;
+constexpr int kProfileDescriptionFieldId = 108;
 
 constexpr int kBackButtonId = 10;
 constexpr int kForwardButtonId = 11;
 constexpr int kReloadButtonId = 12;
 constexpr int kGoButtonId = 13;
 constexpr int kAddProfileButtonId = 14;
+constexpr int kProfileFindButtonId = 15;
+constexpr int kProfileClearSearchButtonId = 16;
+constexpr int kProfileColorButtonId = 17;
+constexpr int kProfileSaveButtonId = 18;
 constexpr int kProfileButtonIdBase = 1000;
 
 constexpr int kProfileMetadataSchemaVersion = 1;
@@ -51,6 +61,14 @@ constexpr int kProfileColorPaletteSize = 6;
 constexpr cef_color_t kProfileColors[kProfileColorPaletteSize] = {
     0xFF2563EB, 0xFF16A34A, 0xFFF59E0B,
     0xFF9333EA, 0xFFEF4444, 0xFF0D9488};
+constexpr const wchar_t* kProfileColorNames[kProfileColorPaletteSize] = {
+    L"Синий", L"Зелёный", L"Жёлтый",
+    L"Фиолетовый", L"Красный", L"Бирюзовый"};
+
+const std::wstring kProfileManagerSmokeName = L"Тестовый аккаунт 3";
+const std::wstring kProfileManagerSmokeDescription =
+    L"Менеджер профилей CEF поиск и описание";
+constexpr int kProfileManagerSmokeColorIndex = 4;
 
 struct ProfileMetadata {
   int id = 0;
@@ -212,11 +230,15 @@ class BrowserWindow final : public CefWindowDelegate,
 
     root_panel_ = CefPanel::CreatePanel(this);
     tabs_bar_ = CefPanel::CreatePanel(this);
+    profile_search_panel_ = CefPanel::CreatePanel(this);
+    profile_editor_panel_ = CefPanel::CreatePanel(this);
     navigation_bar_ = CefPanel::CreatePanel(this);
     content_panel_ = CefPanel::CreatePanel(this);
 
     root_panel_->SetID(kRootPanelId);
     tabs_bar_->SetID(kTabsBarId);
+    profile_search_panel_->SetID(kProfileSearchPanelId);
+    profile_editor_panel_->SetID(kProfileEditorPanelId);
     navigation_bar_->SetID(kNavigationBarId);
     content_panel_->SetID(kContentPanelId);
 
@@ -231,13 +253,57 @@ class BrowserWindow final : public CefWindowDelegate,
     row_settings.between_child_spacing = 7;
     row_settings.default_flex = 0;
     tabs_bar_->SetToBoxLayout(row_settings);
+    profile_search_panel_->SetToBoxLayout(row_settings);
+    profile_editor_panel_->SetToBoxLayout(row_settings);
     navigation_bar_->SetToBoxLayout(row_settings);
     content_panel_->SetToFillLayout();
 
     root_panel_->AddChildView(tabs_bar_);
+    root_panel_->AddChildView(profile_search_panel_);
+    root_panel_->AddChildView(profile_editor_panel_);
     root_panel_->AddChildView(navigation_bar_);
     root_panel_->AddChildView(content_panel_);
     root_layout->SetFlexForView(content_panel_, 1);
+
+    profile_search_field_ = CefTextfield::CreateTextfield(this);
+    profile_search_field_->SetID(kProfileSearchFieldId);
+    profile_search_field_->SetPlaceholderText(
+        L"Поиск аккаунта по названию или описанию");
+    profile_search_field_->SetMinimumSize(CefSize(340, 34));
+    profile_find_button_ = CreateButton(L"Найти", kProfileFindButtonId);
+    profile_clear_search_button_ =
+        CreateButton(L"Сбросить", kProfileClearSearchButtonId);
+    profile_search_panel_->AddChildView(profile_search_field_);
+    profile_search_panel_->AddChildView(profile_find_button_);
+    profile_search_panel_->AddChildView(profile_clear_search_button_);
+    const auto search_layout =
+        profile_search_panel_->GetLayout()->AsBoxLayout();
+    if (search_layout) {
+      search_layout->SetFlexForView(profile_search_field_, 1);
+    }
+
+    profile_name_field_ = CefTextfield::CreateTextfield(this);
+    profile_name_field_->SetID(kProfileNameFieldId);
+    profile_name_field_->SetPlaceholderText(L"Название аккаунта");
+    profile_name_field_->SetMinimumSize(CefSize(210, 34));
+    profile_description_field_ = CefTextfield::CreateTextfield(this);
+    profile_description_field_->SetID(kProfileDescriptionFieldId);
+    profile_description_field_->SetPlaceholderText(
+        L"Описание — например, назначение или владелец");
+    profile_description_field_->SetMinimumSize(CefSize(360, 34));
+    profile_color_button_ =
+        CreateButton(L"Цвет: Синий", kProfileColorButtonId);
+    profile_save_button_ =
+        CreateButton(L"Сохранить", kProfileSaveButtonId);
+    profile_editor_panel_->AddChildView(profile_name_field_);
+    profile_editor_panel_->AddChildView(profile_description_field_);
+    profile_editor_panel_->AddChildView(profile_color_button_);
+    profile_editor_panel_->AddChildView(profile_save_button_);
+    const auto editor_layout =
+        profile_editor_panel_->GetLayout()->AsBoxLayout();
+    if (editor_layout) {
+      editor_layout->SetFlexForView(profile_description_field_, 1);
+    }
 
     back_button_ = CreateButton(L"Назад", kBackButtonId);
     forward_button_ = CreateButton(L"Вперёд", kForwardButtonId);
@@ -333,8 +399,17 @@ class BrowserWindow final : public CefWindowDelegate,
     window_ = nullptr;
     root_panel_ = nullptr;
     tabs_bar_ = nullptr;
+    profile_search_panel_ = nullptr;
+    profile_editor_panel_ = nullptr;
     navigation_bar_ = nullptr;
     content_panel_ = nullptr;
+    profile_search_field_ = nullptr;
+    profile_find_button_ = nullptr;
+    profile_clear_search_button_ = nullptr;
+    profile_name_field_ = nullptr;
+    profile_description_field_ = nullptr;
+    profile_color_button_ = nullptr;
+    profile_save_button_ = nullptr;
     new_profile_button_ = nullptr;
     tabs_.clear();
     CefQuitMessageLoop();
@@ -359,12 +434,21 @@ class BrowserWindow final : public CefWindowDelegate,
     switch (view->GetID()) {
       case kTabsBarId:
         return CefSize(1200, 46);
+      case kProfileSearchPanelId:
+      case kProfileEditorPanelId:
+        return CefSize(1200, 42);
       case kNavigationBarId:
         return CefSize(1200, 48);
       case kAddressFieldId:
         return CefSize(560, 34);
+      case kProfileSearchFieldId:
+        return CefSize(420, 34);
+      case kProfileNameFieldId:
+        return CefSize(220, 34);
+      case kProfileDescriptionFieldId:
+        return CefSize(420, 34);
       case kContentPanelId:
-        return CefSize(1200, 720);
+        return CefSize(1200, 650);
       default:
         return CefSize(104, 34);
     }
@@ -401,6 +485,21 @@ class BrowserWindow final : public CefWindowDelegate,
     }
 
     switch (button_id) {
+      case kProfileFindButtonId:
+        ApplyProfileFilter();
+        return;
+      case kProfileClearSearchButtonId:
+        if (profile_search_field_) {
+          profile_search_field_->SetText(L"");
+        }
+        ApplyProfileFilter();
+        return;
+      case kProfileColorButtonId:
+        CycleProfileEditorColor();
+        return;
+      case kProfileSaveButtonId:
+        SaveActiveProfile();
+        return;
       case kBackButtonId:
         NavigateHistory(-1);
         return;
@@ -428,9 +527,21 @@ class BrowserWindow final : public CefWindowDelegate,
 
   bool OnKeyEvent(CefRefPtr<CefTextfield> textfield,
                   const CefKeyEvent& event) override {
-    if (textfield && textfield->GetID() == kAddressFieldId &&
-        event.type == KEYEVENT_RAWKEYDOWN && event.windows_key_code == 0x0D) {
+    if (!textfield || event.type != KEYEVENT_RAWKEYDOWN ||
+        event.windows_key_code != 0x0D) {
+      return false;
+    }
+    if (textfield->GetID() == kAddressFieldId) {
       NavigateAddress();
+      return true;
+    }
+    if (textfield->GetID() == kProfileSearchFieldId) {
+      ApplyProfileFilter();
+      return true;
+    }
+    if (textfield->GetID() == kProfileNameFieldId ||
+        textfield->GetID() == kProfileDescriptionFieldId) {
+      SaveActiveProfile();
       return true;
     }
     return false;
@@ -467,9 +578,8 @@ class BrowserWindow final : public CefWindowDelegate,
       return;
     }
 
-    const std::wstring page_title = title.ToWString();
-    CefString label = tabs_[index].name + L" — " + page_title.substr(0, 36);
-    tabs_[index].tab_button->SetText(label);
+    tabs_[index].page_title = title.ToWString();
+    RefreshTabButtonLabel(tabs_[index]);
   }
 
   void OnLoadingStateChange(CefRefPtr<CefBrowser> browser,
@@ -613,7 +723,9 @@ class BrowserWindow final : public CefWindowDelegate,
     int id = 0;
     std::wstring name;
     std::wstring description;
+    std::wstring page_title;
     int color_index = 0;
+    bool filtered_visible = true;
     bool activate_when_ready = false;
     bool request_context_ready = false;
     bool cookie_manager_ready = false;
@@ -644,6 +756,310 @@ class BrowserWindow final : public CefWindowDelegate,
       }
     }
     return nullptr;
+  }
+
+  static std::wstring TrimWhitespace(std::wstring value) {
+    const auto first = std::find_if_not(
+        value.begin(), value.end(),
+        [](wchar_t character) { return std::iswspace(character) != 0; });
+    const auto last = std::find_if_not(
+        value.rbegin(), value.rend(),
+        [](wchar_t character) { return std::iswspace(character) != 0; })
+                           .base();
+    if (first >= last) {
+      return {};
+    }
+    return std::wstring(first, last);
+  }
+
+  static std::wstring Lowercase(std::wstring value) {
+    std::transform(value.begin(), value.end(), value.begin(),
+                   [](wchar_t character) {
+                     return static_cast<wchar_t>(std::towlower(character));
+                   });
+    return value;
+  }
+
+  static CefString ProfileColorButtonLabel(int color_index) {
+    const int safe_index = NormalizeProfileColorIndex(color_index);
+    return CefString(std::wstring(L"Цвет: ") +
+                     kProfileColorNames[safe_index]);
+  }
+
+  void RefreshTabButtonLabel(Tab& tab) {
+    if (!tab.tab_button) {
+      return;
+    }
+    std::wstring label = tab.name;
+    if (!tab.page_title.empty()) {
+      label += L" — " + tab.page_title.substr(0, 36);
+    }
+    tab.tab_button->SetText(label);
+    tab.tab_button->SetBackgroundColor(
+        kProfileColors[NormalizeProfileColorIndex(tab.color_index)]);
+  }
+
+  void UpdateProfileEditorFromActiveTab() {
+    if (active_tab_index_ < 0 ||
+        active_tab_index_ >= static_cast<int>(tabs_.size())) {
+      if (profile_name_field_) {
+        profile_name_field_->SetText(L"");
+        profile_name_field_->SetEnabled(false);
+      }
+      if (profile_description_field_) {
+        profile_description_field_->SetText(L"");
+        profile_description_field_->SetEnabled(false);
+      }
+      if (profile_color_button_) {
+        profile_color_button_->SetEnabled(false);
+      }
+      if (profile_save_button_) {
+        profile_save_button_->SetEnabled(false);
+      }
+      return;
+    }
+
+    Tab& tab = tabs_[active_tab_index_];
+    RefreshTabButtonLabel(tab);
+    if (profile_name_field_) {
+      profile_name_field_->SetText(tab.name);
+      profile_name_field_->SetEnabled(true);
+    }
+    if (profile_description_field_) {
+      profile_description_field_->SetText(tab.description);
+      profile_description_field_->SetEnabled(true);
+    }
+    profile_editor_color_index_ = NormalizeProfileColorIndex(tab.color_index);
+    if (profile_color_button_) {
+      profile_color_button_->SetText(
+          ProfileColorButtonLabel(profile_editor_color_index_));
+      profile_color_button_->SetEnabled(true);
+    }
+    if (profile_save_button_) {
+      profile_save_button_->SetText(L"Сохранить");
+      profile_save_button_->SetEnabled(true);
+    }
+  }
+
+  int ApplyProfileFilter() {
+    CEF_REQUIRE_UI_THREAD();
+    const std::wstring query =
+        profile_search_field_ ? Lowercase(
+                                    TrimWhitespace(profile_search_field_->GetText()
+                                                       .ToWString()))
+                              : std::wstring();
+    int visible_count = 0;
+    int first_visible_index = -1;
+    for (size_t i = 0; i < tabs_.size(); ++i) {
+      auto& tab = tabs_[i];
+      const bool matches =
+          query.empty() ||
+          Lowercase(tab.name).find(query) != std::wstring::npos ||
+          Lowercase(tab.description).find(query) != std::wstring::npos;
+      tab.filtered_visible = matches;
+      if (tab.tab_button) {
+        tab.tab_button->SetVisible(matches);
+      }
+      if (matches) {
+        ++visible_count;
+        if (first_visible_index < 0) {
+          first_visible_index = static_cast<int>(i);
+        }
+      }
+    }
+
+    if (new_profile_button_) {
+      new_profile_button_->SetVisible(true);
+    }
+    tabs_bar_->Layout();
+
+    if (active_tab_index_ >= 0 &&
+        active_tab_index_ < static_cast<int>(tabs_.size()) &&
+        !tabs_[active_tab_index_].filtered_visible) {
+      if (first_visible_index >= 0 &&
+          tabs_[first_visible_index].browser_view) {
+        ActivateTab(first_visible_index);
+      } else {
+        for (auto& tab : tabs_) {
+          if (tab.browser_view) {
+            tab.browser_view->SetVisible(false);
+          }
+        }
+        active_tab_index_ = -1;
+        if (address_field_) {
+          address_field_->SetText(L"");
+        }
+        UpdateNavigationButtons();
+        UpdateProfileEditorFromActiveTab();
+      }
+    } else if (active_tab_index_ < 0 && first_visible_index >= 0 &&
+               tabs_[first_visible_index].browser_view) {
+      ActivateTab(first_visible_index);
+    }
+
+    WriteSmokeTrace(profile_root_,
+                    "profile-manager-filter-results-" +
+                        std::to_string(visible_count));
+    return visible_count;
+  }
+
+  void CycleProfileEditorColor() {
+    CEF_REQUIRE_UI_THREAD();
+    if (active_tab_index_ < 0 ||
+        active_tab_index_ >= static_cast<int>(tabs_.size())) {
+      return;
+    }
+    profile_editor_color_index_ =
+        (profile_editor_color_index_ + 1) % kProfileColorPaletteSize;
+    if (profile_color_button_) {
+      profile_color_button_->SetText(
+          ProfileColorButtonLabel(profile_editor_color_index_));
+    }
+    tabs_[active_tab_index_].tab_button->SetBackgroundColor(
+        kProfileColors[profile_editor_color_index_]);
+    if (profile_save_button_) {
+      profile_save_button_->SetText(L"Сохранить");
+    }
+  }
+
+  bool SaveProfileChanges(int profile_id,
+                          const std::wstring& requested_name,
+                          const std::wstring& requested_description,
+                          int requested_color_index) {
+    CEF_REQUIRE_UI_THREAD();
+    const std::wstring name = TrimWhitespace(requested_name);
+    const std::wstring description = TrimWhitespace(requested_description);
+    if (name.empty() || name.size() > 64 || description.size() > 512) {
+      WriteSmokeTrace(profile_root_,
+                      "profile-manager-validation-failed-" +
+                          std::to_string(profile_id));
+      return false;
+    }
+
+    auto metadata = std::find_if(
+        profile_metadata_.begin(), profile_metadata_.end(),
+        [profile_id](const ProfileMetadata& item) {
+          return item.id == profile_id;
+        });
+    Tab* tab = FindTabById(profile_id);
+    if (metadata == profile_metadata_.end() || !tab) {
+      return false;
+    }
+
+    const ProfileMetadata previous = *metadata;
+    metadata->name = name;
+    metadata->description = description;
+    metadata->color_index = NormalizeProfileColorIndex(requested_color_index);
+    tab->name = name;
+    tab->description = description;
+    tab->color_index = metadata->color_index;
+    RefreshTabButtonLabel(*tab);
+
+    if (!SaveProfileMetadata()) {
+      *metadata = previous;
+      tab->name = previous.name;
+      tab->description = previous.description;
+      tab->color_index = previous.color_index;
+      RefreshTabButtonLabel(*tab);
+      WriteSmokeTrace(profile_root_,
+                      "profile-manager-persistence-failed-" +
+                          std::to_string(profile_id));
+      return false;
+    }
+
+    WriteSmokeTrace(profile_root_,
+                    "profile-manager-saved-" + std::to_string(profile_id));
+    return true;
+  }
+
+  void SaveActiveProfile() {
+    CEF_REQUIRE_UI_THREAD();
+    if (active_tab_index_ < 0 ||
+        active_tab_index_ >= static_cast<int>(tabs_.size()) ||
+        !profile_name_field_ || !profile_description_field_) {
+      return;
+    }
+
+    const int profile_id = tabs_[active_tab_index_].id;
+    const bool saved = SaveProfileChanges(
+        profile_id, profile_name_field_->GetText().ToWString(),
+        profile_description_field_->GetText().ToWString(),
+        profile_editor_color_index_);
+    if (profile_save_button_) {
+      profile_save_button_->SetText(
+          saved ? L"Сохранено" : L"Ошибка — проверьте поля");
+    }
+    if (saved) {
+      UpdateProfileEditorFromActiveTab();
+      WriteSmokeTrace(profile_root_,
+                      "profile-manager-save-confirmed-" +
+                          std::to_string(profile_id));
+    }
+  }
+
+  void RunProfileManagerSmokeTestIfReady() {
+    if (!IsProfileManagerSmokeTestEnabled() ||
+        profile_manager_smoke_completed_ || !browser_views_created_ ||
+        tabs_.size() != 3 || !profile_search_field_) {
+      return;
+    }
+    profile_manager_smoke_completed_ = true;
+
+    const auto third = std::find_if(
+        profile_metadata_.begin(), profile_metadata_.end(),
+        [](const ProfileMetadata& item) { return item.id == 3; });
+    if (third == profile_metadata_.end()) {
+      profile_manager_smoke_failed_ = true;
+      WriteSmokeTrace(profile_root_, "profile-manager-third-profile-missing");
+      return;
+    }
+
+    if (profile_metadata_loaded_from_disk_) {
+      if (third->name != kProfileManagerSmokeName ||
+          third->description != kProfileManagerSmokeDescription ||
+          third->color_index != kProfileManagerSmokeColorIndex) {
+        profile_manager_smoke_failed_ = true;
+        WriteSmokeTrace(profile_root_,
+                        "profile-manager-persisted-fields-mismatch");
+        return;
+      }
+      WriteSmokeTrace(profile_root_, "profile-manager-restored-3");
+    } else {
+      if (!SaveProfileChanges(3, kProfileManagerSmokeName,
+                              kProfileManagerSmokeDescription,
+                              kProfileManagerSmokeColorIndex)) {
+        profile_manager_smoke_failed_ = true;
+        return;
+      }
+      WriteSmokeTrace(profile_root_, "profile-manager-fields-written-3");
+    }
+
+    profile_search_field_->SetText(kProfileManagerSmokeDescription);
+    const int matches = ApplyProfileFilter();
+    if (matches != 1 || !tabs_[2].filtered_visible ||
+        tabs_[0].filtered_visible || tabs_[1].filtered_visible) {
+      profile_manager_smoke_failed_ = true;
+      WriteSmokeTrace(profile_root_, "profile-manager-search-failed");
+      return;
+    }
+    WriteSmokeTrace(profile_root_, "profile-manager-search-matched-3");
+
+    profile_search_field_->SetText(L"");
+    const int restored_count = ApplyProfileFilter();
+    if (restored_count != static_cast<int>(tabs_.size())) {
+      profile_manager_smoke_failed_ = true;
+      WriteSmokeTrace(profile_root_, "profile-manager-search-clear-failed");
+      return;
+    }
+    WriteSmokeTrace(profile_root_, "profile-manager-search-cleared-3");
+  }
+
+  bool IsProfileManagerSmokeTestEnabled() const {
+    wchar_t manager_flag[8] = {};
+    const DWORD length = GetEnvironmentVariableW(
+        L"AI_BROWSER_CEF_SMOKE_PROFILE_MANAGER", manager_flag,
+        static_cast<DWORD>(sizeof(manager_flag) / sizeof(manager_flag[0])));
+    return length == 1 && manager_flag[0] == L'1';
   }
 
   static std::string GetCookieTestMode() {
@@ -1189,6 +1605,7 @@ class BrowserWindow final : public CefWindowDelegate,
     tab.activate_when_ready = true;
     tabs_bar_->AddChildView(tab.tab_button);
     browser_views_created_ = false;
+    ApplyProfileFilter();
     tabs_bar_->Layout();
     WriteSmokeTrace(profile_root_,
                     "profile-tab-added-" + std::to_string(profile_id));
@@ -1273,7 +1690,9 @@ class BrowserWindow final : public CefWindowDelegate,
       content_panel_->AddChildView(tab.browser_view);
       created_any_browser_view = true;
       if (tab.activate_when_ready) {
-        activation_index = static_cast<int>(i);
+        if (tab.filtered_visible) {
+          activation_index = static_cast<int>(i);
+        }
         tab.activate_when_ready = false;
       }
     }
@@ -1316,6 +1735,7 @@ class BrowserWindow final : public CefWindowDelegate,
       AddProfileTab();
     }
 
+    RunProfileManagerSmokeTestIfReady();
     WriteSmokeReadyMarker();
   }
 
@@ -1338,7 +1758,9 @@ class BrowserWindow final : public CefWindowDelegate,
     if (!profile_contexts_isolated_ || tabs_.size() != expected_tab_count ||
         created_browser_count_ < tabs_.size() || !browser_views_created_ ||
         !cookie_flow_complete_ || cookie_test_failed_ ||
-        profile_metadata_save_failed_) {
+        profile_metadata_save_failed_ ||
+        (IsProfileManagerSmokeTestEnabled() &&
+         (!profile_manager_smoke_completed_ || profile_manager_smoke_failed_))) {
       return;
     }
 
@@ -1391,7 +1813,7 @@ class BrowserWindow final : public CefWindowDelegate,
       return;
     }
 
-    if (!tabs_[index].browser_view) {
+    if (!tabs_[index].browser_view || !tabs_[index].filtered_visible) {
       return;
     }
 
@@ -1413,6 +1835,7 @@ class BrowserWindow final : public CefWindowDelegate,
       address_field_->SetText(L"");
     }
     UpdateNavigationButtons();
+    UpdateProfileEditorFromActiveTab();
     if (content_panel_) {
       content_panel_->Layout();
     }
@@ -1504,11 +1927,16 @@ class BrowserWindow final : public CefWindowDelegate,
   bool profile_metadata_loaded_from_disk_ = false;
   bool profile_metadata_recovered_from_backup_ = false;
   bool profile_metadata_save_failed_ = false;
+  bool profile_manager_smoke_completed_ = false;
+  bool profile_manager_smoke_failed_ = false;
+  int profile_editor_color_index_ = 0;
   int next_profile_id_ = 3;
   std::vector<ProfileMetadata> profile_metadata_;
   CefRefPtr<CefWindow> window_;
   CefRefPtr<CefPanel> root_panel_;
   CefRefPtr<CefPanel> tabs_bar_;
+  CefRefPtr<CefPanel> profile_search_panel_;
+  CefRefPtr<CefPanel> profile_editor_panel_;
   CefRefPtr<CefPanel> navigation_bar_;
   CefRefPtr<CefPanel> content_panel_;
   CefRefPtr<CefLabelButton> back_button_;
@@ -1516,6 +1944,13 @@ class BrowserWindow final : public CefWindowDelegate,
   CefRefPtr<CefLabelButton> reload_button_;
   CefRefPtr<CefLabelButton> go_button_;
   CefRefPtr<CefTextfield> address_field_;
+  CefRefPtr<CefTextfield> profile_search_field_;
+  CefRefPtr<CefTextfield> profile_name_field_;
+  CefRefPtr<CefTextfield> profile_description_field_;
+  CefRefPtr<CefLabelButton> profile_find_button_;
+  CefRefPtr<CefLabelButton> profile_clear_search_button_;
+  CefRefPtr<CefLabelButton> profile_color_button_;
+  CefRefPtr<CefLabelButton> profile_save_button_;
   CefRefPtr<CefLabelButton> new_profile_button_;
   std::vector<Tab> tabs_;
 
