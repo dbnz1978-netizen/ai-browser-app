@@ -276,7 +276,8 @@ jobs:
           Write-Host "[CEF-EXPORT] Inspecting client DLL exports: $dumpbin"
           $exports = @(& $dumpbin /nologo /exports (Join-Path $output "cefsimple.dll") 2>&1)
           $exports | ForEach-Object { Write-Host "[CEF-EXPORT] $_" }
-          if ($LASTEXITCODE -ne 0 -or (($exports -join "`n") -notmatch "\\bRunWinMain\\b")) {
+          $exportText = $exports -join "`n"
+          if ($LASTEXITCODE -ne 0 -or -not $exportText.Contains("RunWinMain")) {
             throw "The CEF client DLL does not expose the required RunWinMain entry point."
           }
           Write-Host "[CEF-EXPORT] RunWinMain export is present."
