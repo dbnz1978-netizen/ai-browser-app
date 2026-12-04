@@ -11,6 +11,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: cef-engine-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     name: Build and smoke-test CEF on Windows x64
