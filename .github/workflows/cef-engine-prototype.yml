@@ -747,7 +747,7 @@ jobs:
 
       - name: Build and smoke-test production CEF sandbox bootstrap
         shell: pwsh
-        timeout-minutes: 20
+        timeout-minutes: 25
         run: |
           $roots = @(Get-ChildItem "third_party/cef-project/third_party/cef" -Directory -Filter "cef_binary_*_windows64")
           if ($roots.Count -ne 1) { throw "Expected one extracted Windows x64 CEF source distribution." }

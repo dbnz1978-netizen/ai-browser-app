@@ -253,10 +253,10 @@ CI проверяет наличие этих include в исходнике до
 
 #### Следующий порядок работ
 
-1. Завершить отдельный Windows CI-прогон [47422560218](https://github.com/dbnz1978-netizen/ai-browser-app/actions/runs/47422560218) для ветки `prototype/cef-library-loader`: компиляция загрузчика, проверка подписей и версии, запуск sandbox и renderer.
-2. При необходимости исправить выявленные ошибки и повторить строгую sandbox-проверку. Уточнить производственную привязку к сертификату подписи приложения.
-3. Подтвердить навигацию в sandbox-сборке, затем провести ручную проверку GUI и реальных авторизаций ChatGPT/DeepSeek/Google.
-4. Проверить перезапуск Windows, перенос папки на USB с другой буквой диска и обновление без потери профилей.
+1. Повторить Windows CI на исправленном шаге создания тестового сертификата; обязательны Authenticode=Valid для bootstrap EXE, `chrome_elf.dll`, клиентской DLL и локально bundled `libcef.dll`.
+2. Подтвердить, что `CefScopedLibraryLoader` загружает CEF в основном процессе и renderer, а bootstrap передаёт ненулевой `sandbox_info`.
+3. Добавить проверку реальной локальной HTTP-навигации в sandbox-сборке, после чего отдельно проверить внешний сайт и реальные авторизации ChatGPT/DeepSeek/Google.
+4. Проверить GUI, cookies третьего профиля, перезапуск Windows, перенос папки на USB с другой буквой диска и обновление без потери профилей.
 
 
 ### Нативный менеджер профилей — первая реализация (4 декабря 2026)
@@ -284,8 +284,10 @@ CI дополнен функциональной проверкой: он ред
 
 ### Текущий статус production-пути и обязательной загрузки CEF (4 декабря 2026)
 
-В прогоне [47419522251](https://github.com/dbnz1978-netizen/ai-browser-app/actions/runs/47419522251) успешно завершились компиляция функционального CEF host, проверка runtime-файлов, создание трёх изолированных профилей, сохранение и восстановление тестовых cookies первых двух профилей после перезапуска, восстановление списка профилей из резервной копии и изоляция localStorage, IndexedDB, Service Workers и CacheStorage. На момент последней проверки отдельный шаг `Build and smoke-test production CEF sandbox bootstrap` ещё выполнялся; итоговый результат не зафиксирован.
+В прогоне [47419522251](https://github.com/dbnz1978-netizen/ai-browser-app/actions/runs/47419522251) успешно завершились функциональная CEF-сборка и отдельный предварительный `USE_SANDBOX=ON` bootstrap smoke test: bootstrap передал ненулевой `sandbox_info`, были созданы три профиля, CEF завершился штатно; runner также наблюдал дочерний renderer-процесс. Но тогда проверка Authenticode и `CefScopedLibraryLoader` ещё отсутствовала, поэтому это подтверждение bootstrap-механизма, не готовности выпуска.
 
-Ветка `prototype/cef-library-loader` содержит следующий этап: интегрирован `CefScopedLibraryLoader` до `CefExecuteProcess`, добавлены проверка подписей bootstrap EXE и клиентской DLL, проверка и загрузка `libcef.dll` с контролем версии, обязательный ненулевой `sandbox_info` и маркер успешной загрузки renderer-процесса. Для production-кода unsigned-бинарники запрещены (`kAllowUnsigned = false`). Это изменение пока не считается подтверждённым до завершения отдельного Windows CI-прогона с временным тестовым сертификатом. Официальная реализация: [cefclient_win.cc](https://github.com/chromiumembedded/cef/blob/master/tests/cefclient/cefclient_win.cc); контракт загрузчика: [cef_library_loader.h](https://github.com/chromiumembedded/cef/blob/master/include/wrapper/cef_library_loader.h).
+Ветка `prototype/cef-library-loader` содержит интеграцию `CefScopedLibraryLoader` до первого вызова `CefExecuteProcess`, проверку подписи bootstrap EXE и клиентской DLL, загрузку `libcef.dll` с проверкой подписи и совместимости версии, обязательный ненулевой `sandbox_info` и проверку загрузки renderer. В production-коде unsigned-бинарники запрещены (`kAllowUnsigned = false`).
 
-Даже успешный bootstrap smoke test не закрывает проверку подписи, renderer-процесса, настоящей навигации и реальных сайтов. Сборка `USE_SANDBOX=OFF` остаётся только CI-инструментом и не должна включаться в ZIP/USB-пакет. Ветка `main` не меняется.
+Первый прогон нового кода [47422560218](https://github.com/dbnz1978-netizen/ai-browser-app/actions/runs/47422560218) подтвердил компиляцию нового loader и прохождение всех прежних функциональных этапов. Sandbox DLL/bootstrap также собрались, но заключительный шаг завершился timeout через 20 минут во время создания тестового сертификата командой `New-SelfSignedCertificate`; до подписания файлов и запуска sandbox smoke test выполнение не дошло. Исправление заменяет нестандартные параметры команды на рекомендованный CEF рецепт: `-DnsName ... -Type CodeSigning -CertStoreLocation Cert:\\CurrentUser\\My`, добавляет отдельные диагностические сообщения и увеличивает лимит этого шага до 25 минут. Исправленный workflow должен подтвердить Authenticode и фактическую загрузку до любого release-решения.
+
+Официальные ориентиры: [cefclient_win.cc](https://github.com/chromiumembedded/cef/blob/master/tests/cefclient/cefclient_win.cc), [cef_library_loader.h](https://github.com/chromiumembedded/cef/blob/master/include/wrapper/cef_library_loader.h) и [CEF Code Signing](https://github.com/chromiumembedded/cef/blob/master/docs/code_signing.md). Сборка `USE_SANDBOX=OFF` остаётся только CI-инструментом и не должна включаться в ZIP/USB-пакет. Ветка `main` не меняется.
