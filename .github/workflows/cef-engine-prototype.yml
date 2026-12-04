@@ -933,12 +933,32 @@ jobs:
             if (-not (Test-Path -LiteralPath $tempTrace -PathType Leaf)) {
               throw "CEF loader trace is missing."
             }
-            $loaderTrace = Get-Content -LiteralPath $tempTrace -Raw
-            if ($loaderTrace -notmatch "cef-library-loaded-main" -or
-                $loaderTrace -notmatch "cef-code-signatures-validated" -or
-                $loaderTrace -notmatch "cef-library-loaded-subprocess" -or
-                $loaderTrace -notmatch "cef-library-loaded-renderer") {
-              throw "The CEF library loader did not validate the main process and a renderer subprocess."
+            # The first BrowserView/readiness marker can occur before the
+            # renderer subprocess has finished its early library-loader path.
+            # Wait briefly for the child trace instead of racing that startup.
+            $loaderTrace = ""
+            for ($attempt = 0; $attempt -lt 15; $attempt++) {
+              if (Test-Path -LiteralPath $tempTrace -PathType Leaf) {
+                $loaderTrace = Get-Content -LiteralPath $tempTrace -Raw
+                if ($loaderTrace -match "cef-library-loaded-subprocess" -and
+                    $loaderTrace -match "cef-library-loaded-renderer") {
+                  break
+                }
+              }
+              Start-Sleep -Seconds 1
+            }
+
+            $hasMainLoader = $loaderTrace -match "cef-library-loaded-main"
+            $hasSignatureValidation = $loaderTrace -match "cef-code-signatures-validated"
+            $hasSubprocessLoader = $loaderTrace -match "cef-library-loaded-subprocess"
+            $hasRendererLoader = $loaderTrace -match "cef-library-loaded-renderer"
+            Write-Host "[CEF-SANDBOX] Loader trace marker summary: main=$hasMainLoader signatures=$hasSignatureValidation subprocess=$hasSubprocessLoader renderer=$hasRendererLoader"
+            Write-Host "[CEF-SANDBOX] Complete early loader trace:"
+            Get-Content -LiteralPath $tempTrace | ForEach-Object { Write-Host "[CEF-LOADER-TRACE] $_" }
+
+            if (-not $hasMainLoader -or -not $hasSignatureValidation -or
+                -not $hasSubprocessLoader -or -not $hasRendererLoader) {
+              throw "The CEF library loader did not validate all required processes (main=$hasMainLoader, signatures=$hasSignatureValidation, subprocess=$hasSubprocessLoader, renderer=$hasRendererLoader)."
             }
 
             $smoke = Get-Content -LiteralPath $trace -Raw
