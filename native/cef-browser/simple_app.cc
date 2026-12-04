@@ -293,8 +293,10 @@ class BrowserWindow final : public CefWindowDelegate,
     profile_description_field_->SetMinimumSize(CefSize(360, 34));
     profile_color_button_ =
         CreateButton(L"Цвет: Синий", kProfileColorButtonId);
+    profile_color_button_->SetMinimumSize(CefSize(142, 34));
     profile_save_button_ =
         CreateButton(L"Сохранить", kProfileSaveButtonId);
+    profile_save_button_->SetMinimumSize(CefSize(144, 34));
     profile_editor_panel_->AddChildView(profile_name_field_);
     profile_editor_panel_->AddChildView(profile_description_field_);
     profile_editor_panel_->AddChildView(profile_color_button_);
@@ -994,15 +996,16 @@ class BrowserWindow final : public CefWindowDelegate,
         profile_id, profile_name_field_->GetText().ToWString(),
         profile_description_field_->GetText().ToWString(),
         profile_editor_color_index_);
-    if (profile_save_button_) {
-      profile_save_button_->SetText(
-          saved ? L"Сохранено" : L"Ошибка — проверьте поля");
-    }
     if (saved) {
       UpdateProfileEditorFromActiveTab();
+      if (profile_save_button_) {
+        profile_save_button_->SetText(L"Сохранено");
+      }
       WriteSmokeTrace(profile_root_,
                       "profile-manager-save-confirmed-" +
                           std::to_string(profile_id));
+    } else if (profile_save_button_) {
+      profile_save_button_->SetText(L"Ошибка ввода");
     }
   }
 
