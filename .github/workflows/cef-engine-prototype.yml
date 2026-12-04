@@ -87,6 +87,8 @@ jobs:
               $appSource -notmatch 'CefString\(&cookie\.value\)' -or
               $appSource -notmatch 'RunProfileManagerSmokeTestIfReady' -or
               $appSource -notmatch 'profile-manager-search-matched-3' -or
+              $appSource -notmatch 'profile-manager-backup-recovery-verified' -or
+              $appSource -notmatch 'IsProfileManagerRecoverySmokeTestEnabled' -or
               $appSource -notmatch 'profile-manager-saved-') {
             throw "The CEF target source tree does not contain the AI Browser entrypoint, profile code, and CEF Views layout include."
           }
@@ -373,3 +375,123 @@ jobs:
               if (-not $process.HasExited) { & "$env:WINDIR/System32/taskkill.exe" /PID $process.Id /T /F | Out-Null }
             }
           }
+      - name: Recover profile list from backup after corruption
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $roots = @(Get-ChildItem "cef-build/third_party/cef" -Directory -Filter "cef_binary_*_windows64")
+          if ($roots.Count -ne 1) { throw "Expected one extracted CEF distribution." }
+          $output = Join-Path $roots[0].FullName "tests/cefsimple/Release"
+          $exe = Join-Path $output "cefsimple.exe"
+          $profileRoot = Join-Path $env:TEMP "ai-browser-cef-profile"
+          $metadataPath = Join-Path $profileRoot "profiles.json"
+          $backupPath = Join-Path $profileRoot "profiles.json.bak"
+          $marker = Join-Path $profileRoot "cef-smoke.ready"
+          $trace = Join-Path $profileRoot "cef-smoke.trace"
+          $log = Join-Path $output "data/user-data/cef-prototype/cef.log"
+
+          if (-not (Test-Path -LiteralPath $metadataPath -PathType Leaf)) { throw "Primary profile metadata is missing before recovery test." }
+          if (-not (Test-Path -LiteralPath $backupPath -PathType Leaf)) { throw "Profile metadata backup is missing before recovery test." }
+          if (-not (Test-Path -LiteralPath $trace -PathType Leaf)) { throw "CEF smoke trace is missing before recovery test." }
+
+          $backupState = Get-Content -LiteralPath $backupPath -Raw | ConvertFrom-Json
+          if ($backupState.schema_version -ne 1 -or @($backupState.profiles).Count -ne 3) { throw "Profile metadata backup is not a valid three-profile document." }
+          $backupThird = @($backupState.profiles | Where-Object { $_.id -eq 3 }) | Select-Object -First 1
+          if (-not $backupThird -or $backupThird.name -ne "Аккаунт 3" -or
+              $backupThird.description -ne "" -or $backupThird.color_index -ne 3) {
+            throw "The backup does not contain the expected last-known-good third profile."
+          }
+
+          $traceLineCountBeforeRecovery = @(Get-Content -LiteralPath $trace).Count
+          Set-Content -LiteralPath $metadataPath -Value '{"intentionally_corrupted":' -Encoding UTF8
+          Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
+
+          $env:AI_BROWSER_CEF_SMOKE_TEST = "1"
+          $env:AI_BROWSER_CEF_PROFILE_ROOT = $profileRoot
+          $env:AI_BROWSER_CEF_SMOKE_DYNAMIC_TABS = "1"
+          $env:AI_BROWSER_CEF_SMOKE_PROFILE_MANAGER = "1"
+          $env:AI_BROWSER_CEF_SMOKE_PROFILE_MANAGER_RECOVERY = "1"
+          $env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY = "1"
+          Remove-Item Env:AI_BROWSER_CEF_COOKIE_TEST_MODE -ErrorAction SilentlyContinue
+
+          $process = $null
+          try {
+            Write-Host "[CEF-RECOVERY] Starting with deliberately corrupted profiles.json."
+            $process = Start-Process -FilePath $exe -WorkingDirectory $output -PassThru
+            Write-Host "[CEF-RECOVERY] Started PID=$($process.Id)"
+            $ready = $false
+            for ($attempt = 0; $attempt -lt 45; $attempt++) {
+              Start-Sleep -Seconds 1
+              if (Test-Path -LiteralPath $marker -PathType Leaf) { $ready = $true; break }
+              $process.Refresh()
+              if ($process.HasExited) { throw "CEF recovery process exited before writing the readiness marker (code $($process.ExitCode))." }
+            }
+
+            if (-not $ready) {
+              if (Test-Path -LiteralPath $trace -PathType Leaf) {
+                Write-Host "[CEF-RECOVERY] Recovery trace:"
+                Get-Content -LiteralPath $trace -Tail 120 | Write-Host
+              }
+              if (Test-Path -LiteralPath $log -PathType Leaf) {
+                Write-Host "[CEF-RECOVERY] CEF log tail:"
+                Get-Content -LiteralPath $log -Tail 80 | Write-Host
+              }
+              throw "CEF did not complete backup recovery and profile manager checks."
+            }
+
+            $recoveryLines = @(Get-Content -LiteralPath $trace)
+            $recoveryTrace = ($recoveryLines | Select-Object -Skip $traceLineCountBeforeRecovery) -join [Environment]::NewLine
+            $requiredMarkers = @(
+              "profile-metadata-recovered-from-backup",
+              "profile-manager-backup-recovery-verified",
+              "profile-manager-search-matched-3",
+              "profile-manager-search-cleared-3",
+              "profile-request-contexts-isolated-all-3",
+              "browser-created-1",
+              "browser-created-2",
+              "browser-created-3"
+            )
+            foreach ($requiredMarker in $requiredMarkers) {
+              if ($recoveryTrace -notmatch [regex]::Escape($requiredMarker)) {
+                throw "CEF backup recovery trace is missing marker: $requiredMarker"
+              }
+            }
+
+            $restoredState = Get-Content -LiteralPath $metadataPath -Raw | ConvertFrom-Json
+            if ($restoredState.schema_version -ne 1 -or @($restoredState.profiles).Count -ne 3) {
+              throw "Primary profile metadata was not repaired with a valid three-profile document."
+            }
+            $restoredThird = @($restoredState.profiles | Where-Object { $_.id -eq 3 }) | Select-Object -First 1
+            if (-not $restoredThird -or $restoredThird.name -ne "Аккаунт 3" -or
+                $restoredThird.description -ne "" -or $restoredThird.color_index -ne 3) {
+              throw "Recovered primary metadata does not match the valid backup."
+            }
+
+            $backupAfter = Get-Content -LiteralPath $backupPath -Raw | ConvertFrom-Json
+            if ($backupAfter.schema_version -ne 1 -or @($backupAfter.profiles).Count -ne 3) {
+              throw "The known-good backup was damaged during primary metadata recovery."
+            }
+            $backupThirdAfter = @($backupAfter.profiles | Where-Object { $_.id -eq 3 }) | Select-Object -First 1
+            if (-not $backupThirdAfter -or $backupThirdAfter.name -ne "Аккаунт 3" -or
+                $backupThirdAfter.description -ne "" -or $backupThirdAfter.color_index -ne 3) {
+              throw "The known-good backup was not preserved during recovery."
+            }
+
+            if (-not $process.WaitForExit(30000)) { throw "CEF recovery process did not close cleanly after readiness." }
+            if ($process.ExitCode -ne 0) { throw "CEF recovery process exited with code $($process.ExitCode)." }
+            Write-Host "[CEF-RECOVERY] Corrupted primary metadata was restored from the valid backup; the backup remained intact."
+          }
+          finally {
+            Remove-Item Env:AI_BROWSER_CEF_SMOKE_TEST -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_PROFILE_ROOT -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_COOKIE_TEST_MODE -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_SMOKE_DYNAMIC_TABS -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_SMOKE_PROFILE_MANAGER -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_SMOKE_PROFILE_MANAGER_RECOVERY -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY -ErrorAction SilentlyContinue
+            if ($process) {
+              $process.Refresh()
+              if (-not $process.HasExited) { & "$env:WINDIR/System32/taskkill.exe" /PID $process.Id /T /F | Out-Null }
+            }
+          }
+

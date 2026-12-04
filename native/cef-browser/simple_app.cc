@@ -1062,7 +1062,21 @@ class BrowserWindow final : public CefWindowDelegate,
       return;
     }
 
-    if (profile_metadata_loaded_from_disk_) {
+    const bool recovery_mode =
+        IsProfileManagerRecoverySmokeTestEnabled();
+    if (recovery_mode) {
+      if (!profile_metadata_loaded_from_disk_ ||
+          !profile_metadata_recovered_from_backup_for_smoke_ ||
+          third->name != L"Аккаунт 3" ||
+          !third->description.empty() || third->color_index != 3) {
+        profile_manager_smoke_failed_ = true;
+        WriteSmokeTrace(profile_root_,
+                        "profile-manager-backup-recovery-mismatch");
+        return;
+      }
+      WriteSmokeTrace(profile_root_,
+                      "profile-manager-backup-recovery-verified");
+    } else if (profile_metadata_loaded_from_disk_) {
       if (third->name != kProfileManagerSmokeName ||
           third->description != kProfileManagerSmokeDescription ||
           third->color_index != kProfileManagerSmokeColorIndex) {
@@ -1082,7 +1096,8 @@ class BrowserWindow final : public CefWindowDelegate,
       WriteSmokeTrace(profile_root_, "profile-manager-fields-written-3");
     }
 
-    profile_search_field_->SetText(L"ПОИСК И ОПИСАНИЕ");
+    profile_search_field_->SetText(
+        recovery_mode ? L"АККАУНТ 3" : L"ПОИСК И ОПИСАНИЕ");
     const int matches = ApplyProfileFilter();
     if (matches != 1 || !tabs_[2].filtered_visible ||
         tabs_[0].filtered_visible || tabs_[1].filtered_visible) {
@@ -1115,6 +1130,14 @@ class BrowserWindow final : public CefWindowDelegate,
         L"AI_BROWSER_CEF_SMOKE_PROFILE_MANAGER", manager_flag,
         static_cast<DWORD>(sizeof(manager_flag) / sizeof(manager_flag[0])));
     return length == 1 && manager_flag[0] == L'1';
+  }
+
+  bool IsProfileManagerRecoverySmokeTestEnabled() const {
+    wchar_t recovery_flag[8] = {};
+    const DWORD length = GetEnvironmentVariableW(
+        L"AI_BROWSER_CEF_SMOKE_PROFILE_MANAGER_RECOVERY", recovery_flag,
+        static_cast<DWORD>(sizeof(recovery_flag) / sizeof(recovery_flag[0])));
+    return length == 1 && recovery_flag[0] == L'1';
   }
 
   static std::string GetCookieTestMode() {
@@ -1341,6 +1364,7 @@ class BrowserWindow final : public CefWindowDelegate,
       next_profile_id_ = loaded_next_id;
       profile_metadata_loaded_from_disk_ = true;
       profile_metadata_recovered_from_backup_ = true;
+      profile_metadata_recovered_from_backup_for_smoke_ = true;
       WriteSmokeTrace(profile_root_, "profile-metadata-recovered-from-backup");
       return;
     }
@@ -1991,6 +2015,7 @@ class BrowserWindow final : public CefWindowDelegate,
   bool smoke_marker_written_ = false;
   bool profile_metadata_loaded_from_disk_ = false;
   bool profile_metadata_recovered_from_backup_ = false;
+  bool profile_metadata_recovered_from_backup_for_smoke_ = false;
   bool profile_metadata_save_failed_ = false;
   bool profile_manager_smoke_completed_ = false;
   bool profile_manager_smoke_failed_ = false;
