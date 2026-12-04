@@ -82,6 +82,18 @@ int RunMain(HINSTANCE instance, void* sandbox_info) {
     executable_directory = GetExecutableDirectory();
     profile_root = executable_directory / L"data" / L"session-data" /
                    L"cef-profiles" / L"root";
+    // CI runs from a deeply nested CEF build directory. Use a short temporary
+    // path for smoke tests to avoid Windows MAX_PATH issues in Chromium caches.
+    if (IsSmokeTest()) {
+      std::vector<wchar_t> profile_buffer(32768);
+      const DWORD profile_length = GetEnvironmentVariableW(
+          L"AI_BROWSER_CEF_PROFILE_ROOT", profile_buffer.data(),
+          static_cast<DWORD>(profile_buffer.size()));
+      if (profile_length > 0 && profile_length < profile_buffer.size()) {
+        profile_root =
+            std::filesystem::path(std::wstring(profile_buffer.data(), profile_length));
+      }
+    }
     app_data = executable_directory / L"data" / L"user-data" / L"cef-prototype";
     std::filesystem::create_directories(profile_root);
     std::filesystem::create_directories(app_data);
