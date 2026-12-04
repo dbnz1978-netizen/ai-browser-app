@@ -131,6 +131,7 @@ jobs:
           # portable and stores profiles under the application directory.
           $profileRoot = Join-Path $env:TEMP "ai-browser-cef-profile"
           $env:AI_BROWSER_CEF_PROFILE_ROOT = $profileRoot
+          $env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY = "1"
           Remove-Item -LiteralPath $profileRoot -Recurse -Force -ErrorAction SilentlyContinue
           $marker = Join-Path $profileRoot "cef-smoke.ready"
           $trace = Join-Path $profileRoot "cef-smoke.trace"
@@ -150,9 +151,9 @@ jobs:
             $ready = $false
             for ($attempt = 0; $attempt -lt 45; $attempt++) {
               Start-Sleep -Seconds 1
-              $process.Refresh()
-              if ($process.HasExited) { throw "CEF exited early with code $($process.ExitCode)." }
               if (Test-Path -LiteralPath $marker -PathType Leaf) { $ready = $true; break }
+              $process.Refresh()
+              if ($process.HasExited) { throw "CEF exited before writing the smoke readiness marker (code $($process.ExitCode))." }
             }
 
             if (-not $ready) {
@@ -237,12 +238,15 @@ jobs:
               if (-not (Test-Path -LiteralPath $path -PathType Container)) { throw "Persistent profile folder was not created: $account" }
             }
 
-            Write-Host "[CEF-TEST] Both independently stored account browser views were created."
+            if (-not $process.WaitForExit(30000)) { throw "CEF smoke process did not close cleanly after readiness." }
+            if ($process.ExitCode -ne 0) { throw "CEF smoke process exited with code $($process.ExitCode)." }
+            Write-Host "[CEF-TEST] Both independently stored account browser views were created; CEF shut down cleanly."
           }
           finally {
             Remove-Item Env:AI_BROWSER_CEF_SMOKE_TEST -ErrorAction SilentlyContinue
             Remove-Item Env:AI_BROWSER_CEF_PROFILE_ROOT -ErrorAction SilentlyContinue
             Remove-Item Env:AI_BROWSER_CEF_COOKIE_TEST_MODE -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY -ErrorAction SilentlyContinue
             if ($process) {
               $process.Refresh()
               if (-not $process.HasExited) { & "$env:WINDIR/System32/taskkill.exe" /PID $process.Id /T /F | Out-Null }
@@ -272,6 +276,7 @@ jobs:
           Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
           $env:AI_BROWSER_CEF_SMOKE_TEST = "1"
           $env:AI_BROWSER_CEF_PROFILE_ROOT = $profileRoot
+          $env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY = "1"
           $env:AI_BROWSER_CEF_COOKIE_TEST_MODE = "verify"
           $process = $null
           try {
@@ -281,9 +286,9 @@ jobs:
             $ready = $false
             for ($attempt = 0; $attempt -lt 45; $attempt++) {
               Start-Sleep -Seconds 1
-              $process.Refresh()
-              if ($process.HasExited) { throw "CEF verification process exited early with code $($process.ExitCode)." }
               if (Test-Path -LiteralPath $marker -PathType Leaf) { $ready = $true; break }
+              $process.Refresh()
+              if ($process.HasExited) { throw "CEF verification process exited before writing the readiness marker (code $($process.ExitCode))." }
             }
 
             if (-not $ready) {
@@ -305,7 +310,9 @@ jobs:
             if ($verifyTrace -notmatch "profile-request-contexts-isolated") { throw "Profile contexts were not isolated after restart." }
             if ($verifyTrace -notmatch "browser-created-1" -or $verifyTrace -notmatch "browser-created-2") { throw "Both profile browsers were not restored after restart." }
 
-            Write-Host "[CEF-COOKIE] Both independent profile cookies survived a full application restart."
+            if (-not $process.WaitForExit(30000)) { throw "CEF verification process did not close cleanly after readiness." }
+            if ($process.ExitCode -ne 0) { throw "CEF verification process exited with code $($process.ExitCode)." }
+            Write-Host "[CEF-COOKIE] Both independent profile cookies survived a full application restart; CEF shut down cleanly."
           }
           finally {
             Remove-Item Env:AI_BROWSER_CEF_SMOKE_TEST -ErrorAction SilentlyContinue
