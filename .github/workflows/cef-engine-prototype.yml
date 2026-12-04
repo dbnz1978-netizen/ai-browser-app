@@ -54,14 +54,31 @@ jobs:
       - name: Install AI Browser CEF host sources
         shell: pwsh
         run: |
-          $roots = @(Get-ChildItem "cef-build/third_party/cef" -Directory -Filter "cef_binary_*_windows64")
-          if ($roots.Count -ne 1) { throw "Expected one extracted Windows x64 CEF distribution." }
+          # Patch the CEF distribution in the source checkout. The build output
+          # directory (cef-build/...) contains generated files, not the sources
+          # consumed by the cefsimple target.
+          $roots = @(Get-ChildItem "third_party/cef-project/third_party/cef" -Directory -Filter "cef_binary_*_windows64")
+          if ($roots.Count -ne 1) { throw "Expected one extracted Windows x64 CEF source distribution." }
           $target = Join-Path $roots[0].FullName "tests/cefsimple"
+          if (-not (Test-Path -LiteralPath (Join-Path $target "CMakeLists.txt") -PathType Leaf)) {
+            throw "CEF cefsimple source project is missing: $target"
+          }
           foreach ($name in @("simple_app.h", "simple_app.cc", "cefsimple_win.cc")) {
             $source = Join-Path "native/cef-browser" $name
+            $destination = Join-Path $target $name
             if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing AI Browser CEF source: $source" }
-            Copy-Item -LiteralPath $source -Destination (Join-Path $target $name) -Force
+            Copy-Item -LiteralPath $source -Destination $destination -Force
+            $sourceHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $source).Hash
+            $targetHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $destination).Hash
+            if ($sourceHash -ne $targetHash) { throw "CEF source replacement verification failed: $name" }
+            Write-Host "[CEF-SOURCE] Installed $name SHA-256=$targetHash"
           }
+          $entrypoint = Get-Content -LiteralPath (Join-Path $target "cefsimple_win.cc") -Raw
+          $appSource = Get-Content -LiteralPath (Join-Path $target "simple_app.cc") -Raw
+          if ($entrypoint -notmatch "AppendBootstrapTrace" -or $appSource -notmatch "profile-request-contexts-isolated") {
+            throw "The CEF target source tree does not contain the AI Browser entrypoint and profile code."
+          }
+          Write-Host "[CEF-SOURCE] AI Browser CEF source replacement verified at $target"
 
       - name: Build CEF host
         shell: pwsh
