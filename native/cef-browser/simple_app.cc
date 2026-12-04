@@ -269,7 +269,6 @@ class BrowserWindow final : public CefWindowDelegate,
     profile_search_field_->SetID(kProfileSearchFieldId);
     profile_search_field_->SetPlaceholderText(
         L"Поиск аккаунта по названию или описанию");
-    profile_search_field_->SetMinimumSize(CefSize(340, 34));
     profile_find_button_ = CreateButton(L"Найти", kProfileFindButtonId);
     profile_clear_search_button_ =
         CreateButton(L"Сбросить", kProfileClearSearchButtonId);
@@ -285,12 +284,10 @@ class BrowserWindow final : public CefWindowDelegate,
     profile_name_field_ = CefTextfield::CreateTextfield(this);
     profile_name_field_->SetID(kProfileNameFieldId);
     profile_name_field_->SetPlaceholderText(L"Название аккаунта");
-    profile_name_field_->SetMinimumSize(CefSize(210, 34));
     profile_description_field_ = CefTextfield::CreateTextfield(this);
     profile_description_field_->SetID(kProfileDescriptionFieldId);
     profile_description_field_->SetPlaceholderText(
         L"Описание — например, назначение или владелец");
-    profile_description_field_->SetMinimumSize(CefSize(360, 34));
     profile_color_button_ =
         CreateButton(L"Цвет: Синий", kProfileColorButtonId);
     profile_color_button_->SetMinimumSize(CefSize(142, 34));
