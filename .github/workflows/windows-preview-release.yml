@@ -44,9 +44,15 @@ jobs:
           "value=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
 
-      - name: Test and build portable Windows x64 package
+      - name: Type check
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Build portable Windows x64 package
         run: npm run package:win
 
       - name: Verify ZIP and create SHA-256 checksum
