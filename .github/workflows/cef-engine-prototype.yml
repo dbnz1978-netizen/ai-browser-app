@@ -822,32 +822,45 @@ jobs:
             if (-not (Test-Path -LiteralPath $testCertFile -PathType Leaf)) {
               throw "Temporary CI signing certificate export failed."
             }
-            Write-Host "[CEF-SANDBOX] Trusting the temporary certificate for this runner account."
-            Import-Certificate -FilePath $testCertFile -CertStoreLocation "Cert:\CurrentUser\TrustedPublisher" | Out-Null
-            Import-Certificate -FilePath $testCertFile -CertStoreLocation "Cert:\CurrentUser\Root" | Out-Null
-            Write-Host "[CEF-SANDBOX] Temporary CI certificate is installed in Root and TrustedPublisher."
+            Write-Host "[CEF-SANDBOX] Adding the temporary certificate to the CurrentUser Root store with certutil."
+            & "$env:WINDIR\System32\certutil.exe" -user -addstore -f Root $testCertFile
+            if ($LASTEXITCODE -ne 0) { throw "certutil failed to trust the temporary CI certificate in Root (exit $LASTEXITCODE)." }
+            Write-Host "[CEF-SANDBOX] Adding the temporary certificate to TrustedPublisher with certutil."
+            & "$env:WINDIR\System32\certutil.exe" -user -addstore -f TrustedPublisher $testCertFile
+            if ($LASTEXITCODE -ne 0) { throw "certutil failed to trust the temporary CI certificate in TrustedPublisher (exit $LASTEXITCODE)." }
+            Write-Host "[CEF-SANDBOX] Temporary CI certificate trust installation completed."
 
-            # This is a disposable CI build directory. Sign the bootstrap,
-            # chrome_elf.dll, client DLL and libcef.dll with one trusted test
-            # identity so no upstream binary is changed in a release package.
-            foreach ($binary in @($exe, $chromeElf, $dll, $libcef)) {
+            # The bootstrap EXE, chrome_elf.dll and AI Browser client DLL
+            # must share the temporary CI signing identity. Keep upstream
+            # libcef.dll untouched and preserve its original CEF signature.
+            foreach ($binary in @($exe, $chromeElf, $dll)) {
+              Write-Host "[CEF-SANDBOX] Signing $(Split-Path $binary -Leaf) with the temporary CI identity."
               $signed = Set-AuthenticodeSignature -LiteralPath $binary -Certificate $testCertificate -HashAlgorithm SHA256
               if ($signed.Status -ne "Valid") {
                 throw "CI Authenticode signing failed for $(Split-Path $binary -Leaf): $($signed.Status)"
               }
+              Write-Host "[CEF-SANDBOX] Signed $(Split-Path $binary -Leaf): $($signed.Status)"
             }
 
             $signatureExe = Get-AuthenticodeSignature -LiteralPath $exe
             $signatureElf = Get-AuthenticodeSignature -LiteralPath $chromeElf
             $signatureDll = Get-AuthenticodeSignature -LiteralPath $dll
             $signatureLibcef = Get-AuthenticodeSignature -LiteralPath $libcef
-            foreach ($signature in @($signatureExe, $signatureElf, $signatureDll, $signatureLibcef)) {
+            foreach ($signature in @($signatureExe, $signatureElf, $signatureDll)) {
               if ($signature.Status -ne "Valid" -or
                   $signature.SignerCertificate.Thumbprint -ne $testCertThumbprint) {
-                throw "A sandbox binary does not have a valid signature from the temporary CI certificate."
+                throw "A signed AI Browser bootstrap binary does not have the expected valid CI signature."
               }
             }
-            Write-Host "[CEF-SANDBOX] bootstrap, chrome_elf.dll, client DLL and libcef.dll: Authenticode=Valid; shared CI test signer=$testCertThumbprint"
+            if ($signatureExe.SignerCertificate.Thumbprint -ne $signatureElf.SignerCertificate.Thumbprint -or
+                $signatureExe.SignerCertificate.Thumbprint -ne $signatureDll.SignerCertificate.Thumbprint) {
+              throw "Bootstrap, chrome_elf.dll and AI Browser client DLL do not share one signing identity."
+            }
+            if ($signatureLibcef.Status -ne "Valid" -or -not $signatureLibcef.SignerCertificate) {
+              throw "The original upstream libcef.dll Authenticode signature is not valid."
+            }
+            Write-Host "[CEF-SANDBOX] bootstrap, chrome_elf.dll and client DLL: Authenticode=Valid; shared CI signer=$testCertThumbprint"
+            Write-Host "[CEF-SANDBOX] libcef.dll: original Authenticode signature preserved and valid."
 
             Write-Host "[CEF-SANDBOX] Starting official CEF bootstrap with the AI Browser client DLL."
             $process = Start-Process -FilePath $exe -WorkingDirectory $output -PassThru
@@ -937,8 +950,8 @@ jobs:
               if (-not $process.HasExited) { & "$env:WINDIR/System32/taskkill.exe" /PID $process.Id /T /F | Out-Null }
             }
             if ($testCertThumbprint) {
-              foreach ($store in @("Cert:\CurrentUser\My", "Cert:\CurrentUser\Root", "Cert:\CurrentUser\TrustedPublisher")) {
-                Remove-Item -LiteralPath (Join-Path $store $testCertThumbprint) -Force -ErrorAction SilentlyContinue
+              foreach ($store in @("My", "Root", "TrustedPublisher")) {
+                & "$env:WINDIR\System32\certutil.exe" -user -delstore $store $testCertThumbprint | Out-Null
               }
             }
             Remove-Item -LiteralPath $testCertFile -Force -ErrorAction SilentlyContinue
