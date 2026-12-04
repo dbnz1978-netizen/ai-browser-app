@@ -13,6 +13,7 @@
 
 #include "include/cef_browser.h"
 #include "include/cef_request_context.h"
+#include "include/cef_request_context_handler.h"
 #include "include/views/cef_browser_view.h"
 #include "include/views/cef_box_layout.h"
 #include "include/views/cef_fill_layout.h"
@@ -93,6 +94,25 @@ class PopupWindowDelegate final : public CefWindowDelegate {
   IMPLEMENT_REFCOUNTING(PopupWindowDelegate);
 };
 
+class BrowserWindow;
+
+class ProfileRequestContextHandler final : public CefRequestContextHandler {
+ public:
+  ProfileRequestContextHandler(BrowserWindow* owner, int profile_id)
+      : owner_(owner), profile_id_(profile_id) {}
+
+  void OnRequestContextInitialized(
+      CefRefPtr<CefRequestContext> request_context) override;
+
+ private:
+  // BrowserWindow is retained by SimpleApp::default_client_ for the lifetime
+  // of CEF. The handler is owned by that window's profile entry.
+  BrowserWindow* const owner_;
+  const int profile_id_;
+
+  IMPLEMENT_REFCOUNTING(ProfileRequestContextHandler);
+};
+
 class BrowserWindow final : public CefWindowDelegate,
                             public CefButtonDelegate,
                             public CefTextfieldDelegate,
@@ -157,32 +177,16 @@ class BrowserWindow final : public CefWindowDelegate,
       navigation_layout->SetFlexForView(address_field_, 1);
     }
 
+    // Request contexts initialize asynchronously. Their BrowserViews are
+    // created later from OnRequestContextInitialized callbacks.
+    active_tab_index_ = -1;
     CreateProfileTab(1, L"Аккаунт 1");
     CreateProfileTab(2, L"Аккаунт 2");
 
-    profile_contexts_isolated_ = false;
-    if (tabs_.size() == 2) {
-      const auto first_context = tabs_[0].request_context;
-      const auto second_context = tabs_[1].request_context;
-      profile_contexts_isolated_ =
-          first_context && second_context &&
-          !first_context->IsSame(second_context) &&
-          !first_context->IsSharingWith(second_context);
-    }
-    WriteSmokeTrace(profile_root_,
-                    profile_contexts_isolated_
-                        ? "profile-request-contexts-isolated"
-                        : "profile-request-contexts-not-isolated");
-    if (!profile_contexts_isolated_) {
-      OutputDebugStringW(
-          L"AI Browser: CEF account contexts are not independently isolated.\n");
-    }
-
     for (auto& tab : tabs_) {
       tabs_bar_->AddChildView(tab.tab_button);
-      content_panel_->AddChildView(tab.browser_view);
     }
-    ActivateTab(0);
+    UpdateNavigationButtons();
     WriteSmokeTrace(profile_root_, "before-create-top-level-window");
 
     window_ = CefWindow::CreateTopLevelWindow(this);
@@ -370,10 +374,40 @@ class BrowserWindow final : public CefWindowDelegate,
     }
   }
 
+  void OnProfileRequestContextInitialized(
+      int profile_id,
+      CefRefPtr<CefRequestContext> request_context) {
+    CEF_REQUIRE_UI_THREAD();
+
+    auto it = std::find_if(tabs_.begin(), tabs_.end(),
+                           [profile_id](const Tab& tab) {
+                             return tab.id == profile_id;
+                           });
+    if (it == tabs_.end()) {
+      return;
+    }
+
+    if (!request_context || !it->request_context ||
+        !it->request_context->IsSame(request_context)) {
+      WriteSmokeTrace(profile_root_,
+                      "profile-request-context-callback-mismatch-" +
+                          std::to_string(profile_id));
+      return;
+    }
+
+    it->request_context_ready = true;
+    WriteSmokeTrace(profile_root_,
+                    "profile-context-initialized-" +
+                        std::to_string(profile_id));
+    CreateBrowserViewsWhenContextsReady();
+  }
+
  private:
   struct Tab {
     int id = 0;
+    bool request_context_ready = false;
     CefRefPtr<CefRequestContext> request_context;
+    CefRefPtr<ProfileRequestContextHandler> request_context_handler;
     CefRefPtr<CefBrowserView> browser_view;
     CefRefPtr<CefLabelButton> tab_button;
   };
@@ -396,38 +430,89 @@ class BrowserWindow final : public CefWindowDelegate,
     std::error_code error;
     std::filesystem::create_directories(profile_path, error);
     if (error) {
-      OutputDebugStringW((L"AI Browser could not create CEF profile: " +
-                          profile_path.wstring() + L"\n").c_str());
+      WriteSmokeTrace(profile_root_,
+                      "profile-directory-create-failed-" +
+                          std::to_string(id));
+      return;
     }
+
+    Tab tab;
+    tab.id = id;
+    tab.tab_button =
+        CreateButton(name, id == 1 ? kAccountOneId : kAccountTwoId);
+    tabs_.push_back(std::move(tab));
+
+    // Register the profile before creating its context so even an immediate
+    // initialization callback can find its owning tab.
+    Tab& stored_tab = tabs_.back();
+    stored_tab.request_context_handler =
+        new ProfileRequestContextHandler(this, id);
 
     CefRequestContextSettings context_settings;
     CefString(&context_settings.cache_path) = profile_path.wstring();
     context_settings.persist_session_cookies = true;
 
-    Tab tab;
-    tab.id = id;
-    tab.request_context =
-        CefRequestContext::CreateContext(context_settings, nullptr);
-    if (!tab.request_context) {
+    stored_tab.request_context = CefRequestContext::CreateContext(
+        context_settings, stored_tab.request_context_handler);
+    if (!stored_tab.request_context) {
       WriteSmokeTrace(profile_root_,
                       "profile-request-context-create-failed-" +
                           std::to_string(id));
+      tabs_.pop_back();
+    }
+  }
+
+  void CreateBrowserViewsWhenContextsReady() {
+    CEF_REQUIRE_UI_THREAD();
+    if (browser_views_created_ || tabs_.size() != 2 ||
+        !tabs_[0].request_context_ready || !tabs_[1].request_context_ready ||
+        !content_panel_) {
+      return;
+    }
+
+    const auto first_context = tabs_[0].request_context;
+    const auto second_context = tabs_[1].request_context;
+    profile_contexts_isolated_ =
+        first_context && second_context &&
+        !first_context->IsSame(second_context) &&
+        !first_context->IsSharingWith(second_context);
+    WriteSmokeTrace(profile_root_,
+                    profile_contexts_isolated_
+                        ? "profile-request-contexts-isolated"
+                        : "profile-request-contexts-not-isolated");
+    if (!profile_contexts_isolated_) {
+      OutputDebugStringW(
+          L"AI Browser: CEF account contexts are not independently isolated.\\n");
       return;
     }
 
     CefBrowserSettings browser_settings;
     const CefString initial_url = L"about:blank";
-    tab.browser_view = CefBrowserView::CreateBrowserView(
-        this, initial_url, browser_settings, nullptr, tab.request_context, this);
-    if (!tab.browser_view) {
-      WriteSmokeTrace(profile_root_,
-                      "profile-browser-view-create-failed-" +
-                          std::to_string(id));
-      return;
+    for (auto& tab : tabs_) {
+      tab.browser_view = CefBrowserView::CreateBrowserView(
+          this, initial_url, browser_settings, nullptr, tab.request_context, this);
+      if (!tab.browser_view) {
+        WriteSmokeTrace(profile_root_,
+                        "profile-browser-view-create-failed-" +
+                            std::to_string(tab.id));
+        for (auto& reset_tab : tabs_) {
+          reset_tab.browser_view = nullptr;
+        }
+        return;
+      }
     }
 
-    tab.tab_button = CreateButton(name, id == 1 ? kAccountOneId : kAccountTwoId);
-    tabs_.push_back(std::move(tab));
+    for (auto& tab : tabs_) {
+      content_panel_->AddChildView(tab.browser_view);
+    }
+    browser_views_created_ = true;
+    WriteSmokeTrace(profile_root_, "both-profile-browser-views-created");
+
+    content_panel_->Layout();
+    if (root_panel_) {
+      root_panel_->Layout();
+    }
+    ActivateTab(0);
   }
 
   void WriteSmokeReadyMarker() {
@@ -479,10 +564,16 @@ class BrowserWindow final : public CefWindowDelegate,
       return;
     }
 
+    if (!tabs_[index].browser_view) {
+      return;
+    }
+
     active_tab_index_ = index;
     for (size_t i = 0; i < tabs_.size(); ++i) {
       const bool active = static_cast<int>(i) == active_tab_index_;
-      tabs_[i].browser_view->SetVisible(active);
+      if (tabs_[i].browser_view) {
+        tabs_[i].browser_view->SetVisible(active);
+      }
       tabs_[i].tab_button->SetState(active ? CEF_BUTTON_STATE_PRESSED
                                            : CEF_BUTTON_STATE_NORMAL);
     }
@@ -550,7 +641,8 @@ class BrowserWindow final : public CefWindowDelegate,
 
   CefRefPtr<CefBrowser> ActiveBrowser() const {
     if (active_tab_index_ < 0 ||
-        active_tab_index_ >= static_cast<int>(tabs_.size())) {
+        active_tab_index_ >= static_cast<int>(tabs_.size()) ||
+        !tabs_[active_tab_index_].browser_view) {
       return nullptr;
     }
     return tabs_[active_tab_index_].browser_view->GetBrowser();
@@ -573,6 +665,7 @@ class BrowserWindow final : public CefWindowDelegate,
   int active_tab_index_ = 0;
   size_t created_browser_count_ = 0;
   bool profile_contexts_isolated_ = false;
+  bool browser_views_created_ = false;
   bool smoke_marker_written_ = false;
   CefRefPtr<CefWindow> window_;
   CefRefPtr<CefPanel> root_panel_;
@@ -590,6 +683,12 @@ class BrowserWindow final : public CefWindowDelegate,
 };
 
 }  // namespace
+
+void ProfileRequestContextHandler::OnRequestContextInitialized(
+    CefRefPtr<CefRequestContext> request_context) {
+  // CEF guarantees this callback runs on the browser-process UI thread.
+  owner_->OnProfileRequestContextInitialized(profile_id_, request_context);
+}
 
 SimpleApp::SimpleApp(std::wstring profile_root)
     : profile_root_(std::move(profile_root)) {}
