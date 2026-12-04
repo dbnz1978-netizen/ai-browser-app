@@ -8,7 +8,7 @@ describe("sanitizeDownloadFilename", () => {
   });
 
   it("replaces characters that are invalid in Windows filenames", () => {
-    expect(sanitizeDownloadFilename('report<>:"/\\|?*.pdf')).toBe("report________.pdf");
+    expect(sanitizeDownloadFilename('report<>:"/\\|?*.pdf')).toBe("report_________.pdf");
   });
 
   it("protects reserved Windows device names and empty names", () => {
