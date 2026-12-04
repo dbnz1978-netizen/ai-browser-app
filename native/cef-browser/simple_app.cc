@@ -173,7 +173,7 @@ class BrowserWindow final : public CefWindowDelegate,
                         : "profile-request-contexts-not-isolated");
     if (!profile_contexts_isolated_) {
       OutputDebugStringW(
-          L"AI Browser: CEF account contexts are not independently isolated.\\n");
+          L"AI Browser: CEF account contexts are not independently isolated.\n");
     }
 
     for (auto& tab : tabs_) {
