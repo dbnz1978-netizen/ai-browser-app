@@ -131,6 +131,7 @@ jobs:
           # portable and stores profiles under the application directory.
           $profileRoot = Join-Path $env:TEMP "ai-browser-cef-profile"
           $env:AI_BROWSER_CEF_PROFILE_ROOT = $profileRoot
+          $env:AI_BROWSER_CEF_SMOKE_DYNAMIC_TABS = "1"
           $env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY = "1"
           Remove-Item -LiteralPath $profileRoot -Recurse -Force -ErrorAction SilentlyContinue
           $marker = Join-Path $profileRoot "cef-smoke.ready"
@@ -232,8 +233,11 @@ jobs:
             if ($smokeTrace -notmatch "profile-request-contexts-isolated") { throw "CEF account contexts are not isolated." }
             if ($smokeTrace -notmatch "both-profile-browser-views-created") { throw "CEF did not attach both browser views." }
             if ($smokeTrace -notmatch "browser-created-1" -or $smokeTrace -notmatch "browser-created-2") { throw "CEF did not create both browser instances." }
+            if ($smokeTrace -notmatch "profile-tab-added-3") { throw "CEF did not add the third profile dynamically." }
+            if ($smokeTrace -notmatch "profile-request-contexts-isolated-all-3") { throw "All three profile contexts were not independently isolated." }
+            if ($smokeTrace -notmatch "browser-created-3") { throw "CEF did not create the third browser instance." }
 
-            foreach ($account in @("account-1", "account-2")) {
+            foreach ($account in @("account-1", "account-2", "account-3")) {
               $path = Join-Path $profileRoot $account
               if (-not (Test-Path -LiteralPath $path -PathType Container)) { throw "Persistent profile folder was not created: $account" }
             }
@@ -246,6 +250,7 @@ jobs:
             Remove-Item Env:AI_BROWSER_CEF_SMOKE_TEST -ErrorAction SilentlyContinue
             Remove-Item Env:AI_BROWSER_CEF_PROFILE_ROOT -ErrorAction SilentlyContinue
             Remove-Item Env:AI_BROWSER_CEF_COOKIE_TEST_MODE -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_SMOKE_DYNAMIC_TABS -ErrorAction SilentlyContinue
             Remove-Item Env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY -ErrorAction SilentlyContinue
             if ($process) {
               $process.Refresh()
@@ -268,7 +273,9 @@ jobs:
 
           if (-not (Test-Path -LiteralPath $profileRoot -PathType Container)) { throw "Profile root from the first process is missing." }
           if (-not (Test-Path -LiteralPath $trace -PathType Leaf)) { throw "Cookie write trace from the first process is missing." }
-          $writeTrace = Get-Content -LiteralPath $trace -Raw
+          $writeLines = @(Get-Content -LiteralPath $trace)
+          $writeTrace = $writeLines -join [Environment]::NewLine
+          $traceLineCountBeforeRestart = $writeLines.Count
           if ($writeTrace -notmatch "cookie-write-flushed") { throw "The first process did not flush both profile cookie stores." }
 
           # Remove only the readiness marker. Keep both profile folders and
@@ -276,6 +283,7 @@ jobs:
           Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
           $env:AI_BROWSER_CEF_SMOKE_TEST = "1"
           $env:AI_BROWSER_CEF_PROFILE_ROOT = $profileRoot
+          $env:AI_BROWSER_CEF_SMOKE_DYNAMIC_TABS = "1"
           $env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY = "1"
           $env:AI_BROWSER_CEF_COOKIE_TEST_MODE = "verify"
           $process = $null
@@ -303,12 +311,17 @@ jobs:
               throw "CEF did not finish cookie persistence verification after restart."
             }
 
-            $verifyTrace = Get-Content -LiteralPath $trace -Raw
+            $verifyLines = @(Get-Content -LiteralPath $trace)
+            $verifyTrace = ($verifyLines | Select-Object -Skip $traceLineCountBeforeRestart) -join [Environment]::NewLine
             if ($verifyTrace -notmatch "profile-cookie-manager-ready-1" -or $verifyTrace -notmatch "profile-cookie-manager-ready-2") { throw "Cookie managers for both profiles were not ready after restart." }
             if ($verifyTrace -notmatch "profile-cookie-verified-1" -or $verifyTrace -notmatch "profile-cookie-verified-2") { throw "The two profile cookies were not independently recovered." }
             if ($verifyTrace -notmatch "cookie-persistence-verified") { throw "Cookie values were not verified after restart." }
             if ($verifyTrace -notmatch "profile-request-contexts-isolated") { throw "Profile contexts were not isolated after restart." }
             if ($verifyTrace -notmatch "browser-created-1" -or $verifyTrace -notmatch "browser-created-2") { throw "Both profile browsers were not restored after restart." }
+            if ($verifyTrace -notmatch "profile-tab-added-3") { throw "Third profile was not dynamically added after restart." }
+            if ($verifyTrace -notmatch "profile-request-contexts-isolated-all-3") { throw "All three profile contexts were not isolated after restart." }
+            if ($verifyTrace -notmatch "browser-created-3") { throw "Third browser view was not restored after restart." }
+            if (-not (Test-Path -LiteralPath (Join-Path $profileRoot "account-3") -PathType Container)) { throw "Third profile directory is missing after restart." }
 
             if (-not $process.WaitForExit(30000)) { throw "CEF verification process did not close cleanly after readiness." }
             if ($process.ExitCode -ne 0) { throw "CEF verification process exited with code $($process.ExitCode)." }
@@ -318,6 +331,8 @@ jobs:
             Remove-Item Env:AI_BROWSER_CEF_SMOKE_TEST -ErrorAction SilentlyContinue
             Remove-Item Env:AI_BROWSER_CEF_PROFILE_ROOT -ErrorAction SilentlyContinue
             Remove-Item Env:AI_BROWSER_CEF_COOKIE_TEST_MODE -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_SMOKE_DYNAMIC_TABS -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY -ErrorAction SilentlyContinue
             if ($process) {
               $process.Refresh()
               if (-not $process.HasExited) { & "$env:WINDIR/System32/taskkill.exe" /PID $process.Id /T /F | Out-Null }
