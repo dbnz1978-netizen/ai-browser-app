@@ -63,7 +63,10 @@ jobs:
       - name: Configure CEF examples with CMake
         shell: pwsh
         run: |
-          cmake -S third_party/cef-project -B cef-build -G "Visual Studio 17 2022" -A x64 -DWITH_EXAMPLES=OFF
+          # The standard CEF binary distribution does not include the matching
+          # M138+ Windows bootstrap. Use no-sandbox only for this CI integration
+          # test; this build is not eligible for user distribution.
+          cmake -S third_party/cef-project -B cef-build -G "Visual Studio 17 2022" -A x64 -DWITH_EXAMPLES=OFF -DUSE_SANDBOX=OFF
           if ($LASTEXITCODE -ne 0) {
             throw "CEF CMake configuration failed."
           }
@@ -110,24 +113,21 @@ jobs:
           }
 
           $output = Join-Path $cefRoots[0].FullName "tests/cefsimple/Release"
-          $bootstrapSource = Join-Path $cefRoots[0].FullName "Release/bootstrap.exe"
-          $bootstrapTarget = Join-Path $output "cefsimple.exe"
-          if (-not (Test-Path -LiteralPath $bootstrapSource -PathType Leaf)) {
-            throw "The official CEF bootstrap.exe is missing from the binary distribution: $bootstrapSource"
+          $cmakeCache = Get-Content "cef-build/CMakeCache.txt" -Raw
+          if ($cmakeCache -notmatch "(?m)^USE_SANDBOX:BOOL=OFF$") {
+            throw "CEF smoke-test configuration must explicitly set USE_SANDBOX=OFF."
           }
-          if (-not (Test-Path -LiteralPath $bootstrapTarget -PathType Leaf)) {
-            throw "The renamed CEF bootstrap executable is missing: $bootstrapTarget"
+          $hostExecutable = Join-Path $output "cefsimple.exe"
+          if (-not (Test-Path -LiteralPath $hostExecutable -PathType Leaf)) {
+            throw "The CEF smoke-test executable was not built: $hostExecutable"
           }
-          $bootstrapSourceHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $bootstrapSource).Hash
-          $bootstrapTargetHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $bootstrapTarget).Hash
-          if ($bootstrapSourceHash -ne $bootstrapTargetHash) {
-            throw "cefsimple.exe is not the official bootstrap.exe renamed by the CEF target."
+          if (Test-Path -LiteralPath (Join-Path $output "cefsimple.dll") -PathType Leaf) {
+            throw "Unexpected bootstrap client DLL found in the no-sandbox CI build."
           }
-          Write-Host "[CEF-BOOTSTRAP] Output EXE matches the official CEF bootstrap.exe."
+          Write-Host "[CEF-TEST-MODE] Standard CEF executable build confirmed; sandbox disabled for CI integration tests only."
 
           $requiredFiles = @(
             "cefsimple.exe",
-            "cefsimple.dll",
             "chrome_elf.dll",
             "libcef.dll",
             "icudtl.dat",
@@ -163,103 +163,6 @@ jobs:
 
 
 
-      - name: Sign CEF bootstrap test binaries with a temporary CI certificate
-        shell: pwsh
-        timeout-minutes: 10
-        run: |
-          # CEF 138+ Windows sandbox uses a bootstrap EXE and a client DLL.
-          # The bootstrap requires Authenticode signatures. This short-lived
-          # self-signed certificate is used only by this CI smoke test.
-          Write-Host "[SIGN] Starting CEF signing diagnostic."
-          $cefRoots = @(Get-ChildItem -Path "cef-build/third_party/cef" -Directory -Filter "cef_binary_*_windows64")
-          if ($cefRoots.Count -ne 1) {
-            throw "Expected one extracted Windows x64 CEF distribution, found $($cefRoots.Count)."
-          }
-
-          $output = Join-Path $cefRoots[0].FullName "tests/cefsimple/Release"
-          $binaryNames = @("cefsimple.exe", "cefsimple.dll", "chrome_elf.dll")
-          foreach ($name in $binaryNames) {
-            $path = Join-Path $output $name
-            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
-              throw "CEF bootstrap signing input is missing: $path"
-            }
-            $info = Get-Item -LiteralPath $path
-            Write-Host "[SIGN] Input ready: $name ($($info.Length) bytes)."
-          }
-
-          Write-Host "[SIGN] Creating temporary code-signing certificate..."
-          $certificate = New-SelfSignedCertificate -DnsName "ai-browser-ci-signing.invalid" -Type CodeSigningCert -CertStoreLocation 'Cert:\CurrentUser\My' -KeyExportPolicy Exportable -NotAfter (Get-Date).AddDays(2)
-          if (-not $certificate) {
-            throw "New-SelfSignedCertificate returned no certificate."
-          }
-          Write-Host "[SIGN] Certificate created: $($certificate.Thumbprint)."
-
-          $certificatePath = Join-Path $env:TEMP "ai-browser-ci-signing.cer"
-          Write-Host "[SIGN] Exporting certificate..."
-          Export-Certificate -Cert $certificate -FilePath $certificatePath | Out-Null
-          Write-Host "[SIGN] Certificate exported: $certificatePath."
-
-          Write-Host "[SIGN] Importing certificate into TrustedPublisher..."
-          Import-Certificate -FilePath $certificatePath -CertStoreLocation 'Cert:\CurrentUser\TrustedPublisher' | Out-Null
-          Write-Host "[SIGN] TrustedPublisher import completed."
-
-          # The bootstrap validates its code-signing chain. Import the ephemeral
-          # CI-only root into the machine store so WinVerifyTrust can resolve it.
-          # The hosted runner is disposable; this does not touch developer machines.
-          Write-Host "[SIGN] Importing temporary certificate into LocalMachine Root..."
-          $certutil = Join-Path $env:WINDIR "System32/certutil.exe"
-          $certutilStdout = Join-Path $env:TEMP "ai-browser-certutil-root.stdout.log"
-          $certutilStderr = Join-Path $env:TEMP "ai-browser-certutil-root.stderr.log"
-          $certutilArguments = '-f -addstore Root "' + $certificatePath + '"'
-          $rootImport = Start-Process -FilePath $certutil -ArgumentList $certutilArguments -NoNewWindow -PassThru -RedirectStandardOutput $certutilStdout -RedirectStandardError $certutilStderr
-          if (-not $rootImport.WaitForExit(120000)) {
-            if (Test-Path -LiteralPath $certutilStdout) {
-              Get-Content -LiteralPath $certutilStdout | ForEach-Object { Write-Host "[CERTUTIL] $_" }
-            }
-            if (Test-Path -LiteralPath $certutilStderr) {
-              Get-Content -LiteralPath $certutilStderr | ForEach-Object { Write-Host "[CERTUTIL-ERR] $_" }
-            }
-            Stop-Process -Id $rootImport.Id -Force -ErrorAction SilentlyContinue
-            throw "certutil LocalMachine Root import exceeded 120 seconds."
-          }
-          $rootImport.Refresh()
-          if (Test-Path -LiteralPath $certutilStdout) {
-            Get-Content -LiteralPath $certutilStdout | ForEach-Object { Write-Host "[CERTUTIL] $_" }
-          }
-          if (Test-Path -LiteralPath $certutilStderr) {
-            Get-Content -LiteralPath $certutilStderr | ForEach-Object { Write-Host "[CERTUTIL-ERR] $_" }
-          }
-          if ($rootImport.ExitCode -ne 0) {
-            throw "certutil LocalMachine Root import failed with exit code $($rootImport.ExitCode)."
-          }
-          $trustedRoot = Get-ChildItem Cert:\\LocalMachine\\Root | Where-Object { $_.Thumbprint -eq $certificate.Thumbprint }
-          if (-not $trustedRoot) {
-            throw "Temporary signing certificate was not found in LocalMachine Root after import."
-          }
-          Write-Host "[SIGN] LocalMachine Root import completed and certificate is present."
-
-          foreach ($name in $binaryNames) {
-            $path = Join-Path $output $name
-            Write-Host "[SIGN] Signing $name..."
-            $timer = [System.Diagnostics.Stopwatch]::StartNew()
-            $signResult = Set-AuthenticodeSignature -FilePath $path -Certificate $certificate -HashAlgorithm SHA256
-            $timer.Stop()
-            Write-Host "[SIGN] Set-AuthenticodeSignature returned for $name after $($timer.Elapsed.TotalSeconds) seconds: $($signResult.Status)."
-            if ($signResult.Status -ne "Valid") {
-              throw "Authenticode signing failed for $name. Status: $($signResult.Status)"
-            }
-
-            Write-Host "[SIGN] Verifying signature for $name..."
-            $signature = Get-AuthenticodeSignature -FilePath $path
-            if ($signature.Status -ne "Valid" -or $signature.SignerCertificate.Thumbprint -ne $certificate.Thumbprint) {
-              throw "Authenticode signature verification failed for $name. Status: $($signature.Status)"
-            }
-            Write-Host "[SIGN] $name signed and verified."
-          }
-
-          "CEF bootstrap binaries signed and verified with a temporary CI certificate." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
-          Write-Host "[SIGN] All CEF bootstrap binaries signed and verified successfully."
-
       - name: Smoke test startup of two independent CEF browser contexts
         shell: pwsh
         run: |
@@ -275,29 +178,6 @@ jobs:
           $trace = Join-Path $profileRoot "cef-smoke.trace"
           $startupTrace = Join-Path $output "data/user-data/cef-prototype/cef-startup.trace"
           $log = Join-Path $output "data/user-data/cef-prototype/cef.log"
-          $bootstrapTrace = Join-Path ([System.IO.Path]::GetTempPath()) "ai-browser-cef-bootstrap.trace"
-
-          # Verify the DLL entry point before invoking the CEF bootstrap.
-          # CEF M138+ requires an exported RunWinMain function in the client DLL.
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio/Installer/vswhere.exe"
-          if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) {
-            throw "Visual Studio locator was not found: $vswhere"
-          }
-          $dumpbinCandidates = @(& $vswhere -latest -products "*" -find "VC/Tools/MSVC/**/bin/Hostx64/x64/dumpbin.exe")
-          if ($LASTEXITCODE -ne 0 -or $dumpbinCandidates.Count -eq 0) {
-            throw "Could not locate Visual Studio dumpbin.exe for CEF export validation."
-          }
-          $dumpbin = $dumpbinCandidates[0]
-          Write-Host "[CEF-EXPORT] Inspecting client DLL exports: $dumpbin"
-          $exports = @(& $dumpbin /nologo /exports (Join-Path $output "cefsimple.dll") 2>&1)
-          $exports | ForEach-Object { Write-Host "[CEF-EXPORT] $_" }
-          $exportText = $exports -join "`n"
-          if ($LASTEXITCODE -ne 0 -or -not $exportText.Contains("RunWinMain")) {
-            throw "The CEF client DLL does not expose the required RunWinMain entry point."
-          }
-          Write-Host "[CEF-EXPORT] RunWinMain export is present."
-
-          Remove-Item -LiteralPath $bootstrapTrace -Force -ErrorAction SilentlyContinue
           Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
           Remove-Item -LiteralPath $trace -Force -ErrorAction SilentlyContinue
           Remove-Item -LiteralPath $startupTrace -Force -ErrorAction SilentlyContinue
@@ -305,10 +185,7 @@ jobs:
           $process = $null
 
           try {
-            # The CEF target renames bootstrap.exe to cefsimple.exe beside
-            # cefsimple.dll. Per the upstream sandbox documentation this makes
-            # the bootstrap load the matching DLL automatically.
-            Write-Host "[CEF-BOOTSTRAP] Launching renamed bootstrap; resolving cefsimple.dll by executable name."
+            Write-Host "[CEF-TEST-MODE] Launching the compiled CEF sample executable directly (sandbox disabled for CI only)."
             $process = Start-Process -FilePath $exe -WorkingDirectory $output -PassThru
 
             $ready = $false
@@ -402,10 +279,6 @@ jobs:
                 Write-Host "[CEF-DIAG] Window enumeration failed: $($_.Exception.Message)"
               }
 
-              if (Test-Path -LiteralPath $bootstrapTrace -PathType Leaf) {
-                Write-Host "CEF bootstrap trace:"
-                Get-Content -LiteralPath $bootstrapTrace -Tail 80 | Write-Host
-              }
               if (Test-Path -LiteralPath $startupTrace -PathType Leaf) {
                 Write-Host "CEF entrypoint trace:"
                 Get-Content -LiteralPath $startupTrace -Tail 80 | Write-Host
