@@ -168,11 +168,11 @@ jobs:
             }
           }
 
-          $certificate = New-SelfSignedCertificate -DnsName "ai-browser-ci-signing.invalid" -Type CodeSigningCert -CertStoreLocation "Cert:\\CurrentUser\\My" -KeyExportPolicy Exportable -NotAfter (Get-Date).AddDays(2)
+          $certificate = New-SelfSignedCertificate -DnsName "ai-browser-ci-signing.invalid" -Type CodeSigningCert -CertStoreLocation 'Cert:\CurrentUser\My' -KeyExportPolicy Exportable -NotAfter (Get-Date).AddDays(2)
           $certificatePath = Join-Path $env:TEMP "ai-browser-ci-signing.cer"
           Export-Certificate -Cert $certificate -FilePath $certificatePath | Out-Null
-          Import-Certificate -FilePath $certificatePath -CertStoreLocation "Cert:\\CurrentUser\\TrustedPublisher" | Out-Null
-          Import-Certificate -FilePath $certificatePath -CertStoreLocation "Cert:\\CurrentUser\\Root" | Out-Null
+          Import-Certificate -FilePath $certificatePath -CertStoreLocation 'Cert:\CurrentUser\TrustedPublisher' | Out-Null
+          Import-Certificate -FilePath $certificatePath -CertStoreLocation 'Cert:\CurrentUser\Root' | Out-Null
 
           foreach ($name in $binaryNames) {
             $path = Join-Path $output $name
