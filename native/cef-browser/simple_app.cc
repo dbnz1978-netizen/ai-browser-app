@@ -775,6 +775,15 @@ class BrowserWindow final : public CefWindowDelegate,
   static std::wstring Lowercase(std::wstring value) {
     std::transform(value.begin(), value.end(), value.begin(),
                    [](wchar_t character) {
+                     // The Windows C locale does not reliably lowercase
+                     // Cyrillic. Normalize Russian uppercase letters directly
+                     // so profile search is case-insensitive in Russian UI.
+                     if (character >= L'А' && character <= L'Я') {
+                       return static_cast<wchar_t>(character + (L'а' - L'А'));
+                     }
+                     if (character == L'Ё') {
+                       return L'ё';
+                     }
                      return static_cast<wchar_t>(std::towlower(character));
                    });
     return value;
@@ -1034,7 +1043,7 @@ class BrowserWindow final : public CefWindowDelegate,
       WriteSmokeTrace(profile_root_, "profile-manager-fields-written-3");
     }
 
-    profile_search_field_->SetText(kProfileManagerSmokeDescription);
+    profile_search_field_->SetText(L"ПОИСК И ОПИСАНИЕ");
     const int matches = ApplyProfileFilter();
     if (matches != 1 || !tabs_[2].filtered_visible ||
         tabs_[0].filtered_visible || tabs_[1].filtered_visible) {
