@@ -1,13 +1,18 @@
 name: Windows Preview Release
 
 on:
-  # Create the first downloadable preview when this workflow is added.
-  # Later previews can be started manually from the Actions page.
+  # Publish a new private preview after relevant browser source changes.
   push:
     branches:
       - main
     paths:
       - ".github/workflows/windows-preview-release.yml"
+      - "src/**"
+      - "package.json"
+      - "project.json"
+      - "VERSION"
+      - "electron.vite.config.ts"
+      - "tsconfig.json"
   workflow_dispatch:
 
 permissions:
