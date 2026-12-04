@@ -321,6 +321,69 @@ jobs:
             }
 
             if (-not $ready) {
+              # Capture bootstrap state before terminating it. A modal bootstrap
+              # error can keep the process alive without entering RunWinMain.
+              $process.Refresh()
+              Write-Host "[CEF-DIAG] PID=$($process.Id) HasExited=$($process.HasExited) MainWindowHandle=$($process.MainWindowHandle) MainWindowTitle='$($process.MainWindowTitle)'"
+              try {
+                $liveProcess = Get-Process -Id $process.Id -ErrorAction Stop
+                $moduleNames = @($liveProcess.Modules | ForEach-Object { $_.ModuleName })
+                Write-Host "[CEF-DIAG] Loaded modules: $($moduleNames -join ', ')"
+                Write-Host "[CEF-DIAG] Client DLL loaded: $($moduleNames -contains 'cefsimple.dll'); libcef loaded: $($moduleNames -contains 'libcef.dll')"
+              } catch {
+                Write-Host "[CEF-DIAG] Could not enumerate modules: $($_.Exception.Message)"
+              }
+
+              try {
+                $processSnapshot = Get-CimInstance Win32_Process -Filter "ProcessId=$($process.Id)"
+                Write-Host "[CEF-DIAG] CommandLine=$($processSnapshot.CommandLine)"
+                $children = @(Get-CimInstance Win32_Process | Where-Object { $_.ParentProcessId -eq $process.Id })
+                foreach ($child in $children) {
+                  Write-Host "[CEF-DIAG] Child PID=$($child.ProcessId) Name=$($child.Name) CommandLine=$($child.CommandLine)"
+                }
+              } catch {
+                Write-Host "[CEF-DIAG] WMI process snapshot failed: $($_.Exception.Message)"
+              }
+
+              try {
+                Add-Type -TypeDefinition @'
+          using System;
+          using System.Collections.Generic;
+          using System.Text;
+          using System.Runtime.InteropServices;
+          public static class AiBrowserWindowDiagnostics {
+            private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+            [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
+            [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int maxCount);
+            [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
+            public static string[] GetTitles(int targetPid) {
+              var titles = new List<string>();
+              EnumWindows((hWnd, lParam) => {
+                uint pid;
+                GetWindowThreadProcessId(hWnd, out pid);
+                if (pid == (uint)targetPid && IsWindowVisible(hWnd)) {
+                  var text = new StringBuilder(1024);
+                  GetWindowText(hWnd, text, text.Capacity);
+                  titles.Add("HWND=" + hWnd + " TITLE=" + text.ToString());
+                }
+                return true;
+              }, IntPtr.Zero);
+              return titles.ToArray();
+            }
+          }
+          '@ -ErrorAction Stop
+                $windowTitles = [AiBrowserWindowDiagnostics]::GetTitles($process.Id)
+                foreach ($windowTitle in $windowTitles) {
+                  Write-Host "[CEF-DIAG] Window $windowTitle"
+                }
+                if ($windowTitles.Count -eq 0) {
+                  Write-Host "[CEF-DIAG] No visible top-level windows owned by bootstrap process."
+                }
+              } catch {
+                Write-Host "[CEF-DIAG] Window enumeration failed: $($_.Exception.Message)"
+              }
+
               if (Test-Path -LiteralPath $bootstrapTrace -PathType Leaf) {
                 Write-Host "CEF bootstrap trace:"
                 Get-Content -LiteralPath $bootstrapTrace -Tail 80 | Write-Host
