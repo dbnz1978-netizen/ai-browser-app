@@ -1,0 +1,121 @@
+name: CEF upstream library signature diagnostics
+
+on:
+  push:
+    branches:
+      - prototype/cef-library-loader-retry
+    paths:
+      - ".github/workflows/cef-upstream-signature-diagnostics.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect-upstream-libcef:
+    name: Inspect official CEF libcef signing without modifying binaries
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - name: Checkout CEF experiment
+        uses: actions/checkout@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Install CEF Python dependency
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check six
+          python -c "from six.moves import configparser; print('six.moves is available')"
+
+      - name: Checkout pinned CEF project
+        shell: pwsh
+        run: |
+          $commit = "28d4167bffdc570a09814e08e13c7909aa98211e"
+          git clone --filter=blob:none https://github.com/chromiumembedded/cef-project.git third_party/cef-project
+          if ($LASTEXITCODE -ne 0) { throw "CEF project clone failed." }
+          git -C third_party/cef-project checkout --detach $commit
+          if ($LASTEXITCODE -ne 0) { throw "Pinned CEF project checkout failed." }
+
+      - name: Configure CEF and extract the upstream binary distribution
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          cmake -S third_party/cef-project -B cef-inspection-build -G "Visual Studio 17 2022" -A x64 -DWITH_EXAMPLES=OFF -DUSE_SANDBOX=ON
+          if ($LASTEXITCODE -ne 0) { throw "CEF inspection configuration failed." }
+          $roots = @(Get-ChildItem "third_party/cef-project/third_party/cef" -Directory -Filter "cef_binary_*_windows64")
+          if ($roots.Count -ne 1) { throw "Expected one extracted Windows x64 CEF source distribution." }
+          $binaryRoot = Join-Path $roots[0].FullName "Release"
+          $libcef = Join-Path $binaryRoot "libcef.dll"
+          if (-not (Test-Path -LiteralPath $libcef -PathType Leaf)) {
+            throw "Upstream libcef.dll not found in the extracted Release directory."
+          }
+          "CEF_SOURCE_ROOT=$($roots[0].FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CEF_BINARY_ROOT=$binaryRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CEF_LIBCEF_PATH=$libcef" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "[CEF-INSPECT] CEF distribution: $($roots[0].Name)"
+          Write-Host "[CEF-INSPECT] libcef SHA-256: $((Get-FileHash -Algorithm SHA256 -LiteralPath $libcef).Hash)"
+
+      - name: Diagnose Authenticode, catalog, signer chain and SignTool result
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $ErrorActionPreference = "Stop"
+          $libcef = $env:CEF_LIBCEF_PATH
+          $signature = Get-AuthenticodeSignature -LiteralPath $libcef
+          Write-Host "[CEF-SIG] Get-AuthenticodeSignature.Status=$($signature.Status)"
+          Write-Host "[CEF-SIG] StatusMessage=$($signature.StatusMessage)"
+          Write-Host "[CEF-SIG] SignatureType=$($signature.SignatureType)"
+          if ($signature.SignerCertificate) {
+            $signer = $signature.SignerCertificate
+            Write-Host "[CEF-SIG] Signer.Subject=$($signer.Subject)"
+            Write-Host "[CEF-SIG] Signer.Issuer=$($signer.Issuer)"
+            Write-Host "[CEF-SIG] Signer.Thumbprint=$($signer.Thumbprint)"
+            Write-Host "[CEF-SIG] Signer.NotBefore=$($signer.NotBefore.ToUniversalTime().ToString('o'))"
+            Write-Host "[CEF-SIG] Signer.NotAfter=$($signer.NotAfter.ToUniversalTime().ToString('o'))"
+            $chain = [System.Security.Cryptography.X509Certificates.X509Chain]::new()
+            $chain.ChainPolicy.RevocationMode = [System.Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck
+            $chain.ChainPolicy.ApplicationPolicy.Add(
+              [System.Security.Cryptography.Oid]::new("1.3.6.1.5.5.7.3.3")) | Out-Null
+            $chainValid = $chain.Build($signer)
+            Write-Host "[CEF-SIG] SignerChain.Valid=$chainValid"
+            foreach ($status in $chain.ChainStatus) {
+              Write-Host "[CEF-SIG] SignerChain.Status=$($status.Status) Message=$($status.StatusInformation.Trim())"
+            }
+            foreach ($element in $chain.ChainElements) {
+              Write-Host "[CEF-SIG] ChainElement.Subject=$($element.Certificate.Subject)"
+              Write-Host "[CEF-SIG] ChainElement.Thumbprint=$($element.Certificate.Thumbprint)"
+            }
+          } else {
+            Write-Host "[CEF-SIG] SignerCertificate=<null>"
+          }
+
+          $catalogs = @(Get-ChildItem -LiteralPath $env:CEF_SOURCE_ROOT -Filter "*.cat" -File -Recurse)
+          Write-Host "[CEF-SIG] CatalogCount=$($catalogs.Count)"
+          foreach ($catalog in $catalogs) {
+            Write-Host "[CEF-SIG] Catalog.Path=$($catalog.FullName)"
+            $catSignature = Get-AuthenticodeSignature -LiteralPath $catalog.FullName
+            Write-Host "[CEF-SIG] Catalog.Status=$($catSignature.Status)"
+            Write-Host "[CEF-SIG] Catalog.StatusMessage=$($catSignature.StatusMessage)"
+            if ($catSignature.SignerCertificate) {
+              Write-Host "[CEF-SIG] Catalog.SignerSubject=$($catSignature.SignerCertificate.Subject)"
+              Write-Host "[CEF-SIG] Catalog.SignerThumbprint=$($catSignature.SignerCertificate.Thumbprint)"
+            }
+          }
+
+          $sdkSignTool = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter signtool.exe -File -Recurse -ErrorAction SilentlyContinue |
+            Where-Object FullName -Match "\\x64\\signtool\.exe$" |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+          if (-not $sdkSignTool) {
+            Write-Host "[CEF-SIG] signtool.exe not found in Windows SDK."
+          } else {
+            Write-Host "[CEF-SIG] SignTool=$($sdkSignTool.FullName)"
+            & $sdkSignTool.FullName verify /pa /all /v $libcef
+            Write-Host "[CEF-SIG] signtool.verify.exit=$LASTEXITCODE"
+          }
+
+          Write-Host "[CEF-SIG] The upstream binary has not been modified or re-signed."
