@@ -148,7 +148,7 @@ jobs:
           $env:AI_BROWSER_CEF_PROFILE_ROOT = $profileRoot
           $env:AI_BROWSER_CEF_SMOKE_DYNAMIC_TABS = "1"
           $env:AI_BROWSER_CEF_SMOKE_PROFILE_MANAGER = "1"
-          $env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY = "1"
+          $env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY = "0"
           Remove-Item -LiteralPath $profileRoot -Recurse -Force -ErrorAction SilentlyContinue
           $marker = Join-Path $profileRoot "cef-smoke.ready"
           $trace = Join-Path $profileRoot "cef-smoke.trace"
@@ -933,18 +933,24 @@ jobs:
             if (-not (Test-Path -LiteralPath $tempTrace -PathType Leaf)) {
               throw "CEF loader trace is missing."
             }
-            # The first BrowserView/readiness marker can occur before the
-            # renderer subprocess has finished its early library-loader path.
-            # Wait briefly for the child trace instead of racing that startup.
+            # The app writes its profile readiness marker when BrowserViews
+            # have been created. Keep the top-level window open until the
+            # renderer subprocess has entered the signed loader path. Closing
+            # the window at profile readiness can otherwise race renderer start.
             $loaderTrace = ""
-            for ($attempt = 0; $attempt -lt 15; $attempt++) {
+            $rendererLoaderReady = $false
+            for ($attempt = 0; $attempt -lt 45; $attempt++) {
               if (Test-Path -LiteralPath $tempTrace -PathType Leaf) {
                 $loaderTrace = Get-Content -LiteralPath $tempTrace -Raw
                 if ($loaderTrace -match "cef-library-loaded-subprocess" -and
                     $loaderTrace -match "cef-library-loaded-renderer") {
+                  $rendererLoaderReady = $true
                   break
                 }
               }
+
+              $process.Refresh()
+              if ($process.HasExited) { break }
               Start-Sleep -Seconds 1
             }
 
@@ -954,11 +960,13 @@ jobs:
             $hasRendererLoader = $loaderTrace -match "cef-library-loaded-renderer"
             Write-Host "[CEF-SANDBOX] Loader trace marker summary: main=$hasMainLoader signatures=$hasSignatureValidation subprocess=$hasSubprocessLoader renderer=$hasRendererLoader"
             Write-Host "[CEF-SANDBOX] Complete early loader trace:"
-            Get-Content -LiteralPath $tempTrace | ForEach-Object { Write-Host "[CEF-LOADER-TRACE] $_" }
+            if (Test-Path -LiteralPath $tempTrace -PathType Leaf) {
+              Get-Content -LiteralPath $tempTrace | ForEach-Object { Write-Host "[CEF-LOADER-TRACE] $_" }
+            }
 
             if (-not $hasMainLoader -or -not $hasSignatureValidation -or
                 -not $hasSubprocessLoader -or -not $hasRendererLoader) {
-              throw "The CEF library loader did not validate all required processes (main=$hasMainLoader, signatures=$hasSignatureValidation, subprocess=$hasSubprocessLoader, renderer=$hasRendererLoader)."
+              throw "The CEF library loader did not validate all required processes (main=$hasMainLoader, signatures=$hasSignatureValidation, subprocess=$hasSubprocessLoader, renderer=$hasRendererLoader, renderer-ready=$rendererLoaderReady)."
             }
 
             $smoke = Get-Content -LiteralPath $trace -Raw
@@ -974,7 +982,15 @@ jobs:
               }
             }
 
-            if (-not $process.WaitForExit(30000)) { throw "Sandbox bootstrap did not close cleanly after readiness." }
+            # Close only after the renderer has completed its early signed
+            # loader path. This exercises a normal CEF window-close shutdown.
+            $process.Refresh()
+            if (-not $process.HasExited) {
+              if (-not $process.CloseMainWindow()) {
+                throw "Could not request a graceful close of the CEF sandbox window."
+              }
+            }
+            if (-not $process.WaitForExit(30000)) { throw "Sandbox bootstrap did not close cleanly after renderer validation." }
             if ($process.ExitCode -ne 0) { throw "Sandbox bootstrap exited with code $($process.ExitCode)." }
             Write-Host "[CEF-SANDBOX] Bootstrap passed: sandbox_info received, three independent profiles initialized, and CEF shut down cleanly."
             Write-Host "[CEF-SANDBOX] Renderer child process observed=$rendererSeen"
