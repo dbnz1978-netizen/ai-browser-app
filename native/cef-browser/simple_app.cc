@@ -379,10 +379,10 @@ class BrowserWindow final : public CefWindowDelegate,
       CefRefPtr<CefRequestContext> request_context) {
     CEF_REQUIRE_UI_THREAD();
 
-    auto it = std::find_if(tabs_.begin(), tabs_.end(),
-                           [profile_id](const Tab& tab) {
-                             return tab.id == profile_id;
-                           });
+    auto it = tabs_.begin();
+    while (it != tabs_.end() && it->id != profile_id) {
+      ++it;
+    }
     if (it == tabs_.end()) {
       return;
     }
