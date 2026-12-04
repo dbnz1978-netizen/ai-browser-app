@@ -113,6 +113,7 @@ jobs:
           $requiredFiles = @(
             "cefsimple.exe",
             "cefsimple.dll",
+            "chrome_elf.dll",
             "libcef.dll",
             "icudtl.dat",
             "resources.pak"
@@ -146,6 +147,44 @@ jobs:
           "CEF Chromium runtime and AI Browser host files are present." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
 
+
+      - name: Sign CEF bootstrap test binaries with a temporary CI certificate
+        shell: pwsh
+        run: |
+          # CEF 138+ Windows sandbox uses a bootstrap EXE and a client DLL.
+          # The bootstrap requires Authenticode signatures. This short-lived
+          # self-signed certificate is used only by this CI smoke test.
+          $cefRoots = @(Get-ChildItem -Path "cef-build/third_party/cef" -Directory -Filter "cef_binary_*_windows64")
+          if ($cefRoots.Count -ne 1) {
+            throw "Expected one extracted Windows x64 CEF distribution, found $($cefRoots.Count)."
+          }
+
+          $output = Join-Path $cefRoots[0].FullName "tests/cefsimple/Release"
+          $binaryNames = @("cefsimple.exe", "cefsimple.dll", "chrome_elf.dll")
+          foreach ($name in $binaryNames) {
+            $path = Join-Path $output $name
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+              throw "CEF bootstrap signing input is missing: $path"
+            }
+          }
+
+          $certificate = New-SelfSignedCertificate -DnsName "ai-browser-ci-signing.invalid" -Type CodeSigningCert -CertStoreLocation "Cert:\\CurrentUser\\My" -KeyExportPolicy Exportable -NotAfter (Get-Date).AddDays(2)
+          $certificatePath = Join-Path $env:TEMP "ai-browser-ci-signing.cer"
+          Export-Certificate -Cert $certificate -FilePath $certificatePath | Out-Null
+          Import-Certificate -FilePath $certificatePath -CertStoreLocation "Cert:\\CurrentUser\\TrustedPublisher" | Out-Null
+          Import-Certificate -FilePath $certificatePath -CertStoreLocation "Cert:\\CurrentUser\\Root" | Out-Null
+
+          foreach ($name in $binaryNames) {
+            $path = Join-Path $output $name
+            Set-AuthenticodeSignature -FilePath $path -Certificate $certificate -HashAlgorithm SHA256 | Out-Null
+            $signature = Get-AuthenticodeSignature -FilePath $path
+            if ($signature.Status -ne "Valid" -or $signature.SignerCertificate.Thumbprint -ne $certificate.Thumbprint) {
+              throw "Authenticode signature verification failed for $name. Status: $($signature.Status)"
+            }
+            Write-Host "$name signed and verified with CI certificate $($certificate.Thumbprint)."
+          }
+
+          "CEF bootstrap binaries signed and verified with a temporary CI certificate." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
       - name: Smoke test startup of two independent CEF browser contexts
         shell: pwsh
