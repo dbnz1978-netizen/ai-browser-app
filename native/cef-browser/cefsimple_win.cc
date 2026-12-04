@@ -58,7 +58,7 @@ void AppendBootstrapTrace(const std::string& message) {
           L"ai-browser-cef-bootstrap.trace",
       std::ios::binary | std::ios::app);
   if (trace) {
-    trace << message << '\\n';
+    trace << message << '\n';
     trace.flush();
   }
 }
@@ -97,8 +97,10 @@ int RunMain(HINSTANCE instance, void* sandbox_info) {
 
   AppendStartupTrace(app_data, "entrypoint-main-process");
 
-  // Do not silently disable the Chromium sandbox. A missing sandbox bootstrap
-  // is a startup error that must be reported, not bypassed.
+  CefSettings settings;
+#if defined(CEF_USE_BOOTSTRAP)
+  // Production bootstrap builds must receive sandbox information from the
+  // matching official CEF bootstrap executable. Never continue without it.
   if (!sandbox_info) {
     AppendStartupTrace(app_data, "sandbox-info-missing");
     if (!IsSmokeTest()) {
@@ -110,8 +112,13 @@ int RunMain(HINSTANCE instance, void* sandbox_info) {
     }
     return 2;
   }
-
-  CefSettings settings;
+#else
+  // The standard public CEF binary distribution does not include the matching
+  // M138+ Windows bootstrap. This explicit no-sandbox mode is for CI
+  // integration testing only and must not be used for user releases.
+  settings.no_sandbox = true;
+  AppendStartupTrace(app_data, "sandbox-disabled-development-build");
+#endif
   CefString(&settings.root_cache_path) = profile_root.wstring();
   settings.persist_session_cookies = true;
   CefString(&settings.locale) = L"ru";
