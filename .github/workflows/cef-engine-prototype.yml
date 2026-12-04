@@ -809,11 +809,23 @@ jobs:
             # Temporary test signing exercises the strict Authenticode path
             # without embedding a private release key in the repository.
             Write-Host "[CEF-SANDBOX] Creating a temporary trusted CI code-signing certificate."
-            $testCertificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=AI Browser CI Sandbox Test" -CertStoreLocation "Cert:\CurrentUser\My" -KeyAlgorithm RSA -KeyLength 2048 -HashAlgorithm SHA256 -KeyExportPolicy Exportable -NotAfter (Get-Date).AddDays(2)
+            # Follow the CEF Windows code-signing test recipe. The previous
+            # custom certificate-provider arguments stalled on the hosted
+            # Windows runner before returning a certificate.
+            $testCertificate = New-SelfSignedCertificate -DnsName "ai-browser-ci.invalid" -Type CodeSigning -CertStoreLocation "Cert:\CurrentUser\My" -NotAfter (Get-Date).AddDays(2)
+            if (-not $testCertificate) {
+              throw "Windows did not create the temporary CI code-signing certificate."
+            }
             $testCertThumbprint = $testCertificate.Thumbprint
+            Write-Host "[CEF-SANDBOX] Temporary certificate created: $testCertThumbprint"
             Export-Certificate -Cert $testCertificate -FilePath $testCertFile -Force | Out-Null
-            Import-Certificate -FilePath $testCertFile -CertStoreLocation "Cert:\CurrentUser\Root" | Out-Null
+            if (-not (Test-Path -LiteralPath $testCertFile -PathType Leaf)) {
+              throw "Temporary CI signing certificate export failed."
+            }
+            Write-Host "[CEF-SANDBOX] Trusting the temporary certificate for this runner account."
             Import-Certificate -FilePath $testCertFile -CertStoreLocation "Cert:\CurrentUser\TrustedPublisher" | Out-Null
+            Import-Certificate -FilePath $testCertFile -CertStoreLocation "Cert:\CurrentUser\Root" | Out-Null
+            Write-Host "[CEF-SANDBOX] Temporary CI certificate is installed in Root and TrustedPublisher."
 
             # This is a disposable CI build directory. Sign the bootstrap,
             # chrome_elf.dll, client DLL and libcef.dll with one trusted test
