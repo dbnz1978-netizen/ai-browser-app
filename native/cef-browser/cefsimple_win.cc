@@ -55,15 +55,28 @@ void AppendStartupTrace(const std::filesystem::path& app_data,
 
 void AppendBootstrapTrace(const std::string& message) {
   std::vector<wchar_t> buffer(32768);
-  const DWORD length = GetTempPathW(
-      static_cast<DWORD>(buffer.size()), buffer.data());
-  if (length == 0 || length >= buffer.size()) {
-    return;
+  const DWORD configured_length = GetEnvironmentVariableW(
+      L"AI_BROWSER_CEF_BOOTSTRAP_TRACE", buffer.data(),
+      static_cast<DWORD>(buffer.size()));
+
+  std::filesystem::path trace_path;
+  if (configured_length > 0 && configured_length < buffer.size()) {
+    // CI can provide a low-integrity shared trace path so sandboxed renderer
+    // processes can append diagnostics without weakening their token.
+    trace_path = std::filesystem::path(
+        std::wstring(buffer.data(), configured_length));
+  } else {
+    const DWORD temp_length = GetTempPathW(
+        static_cast<DWORD>(buffer.size()), buffer.data());
+    if (temp_length == 0 || temp_length >= buffer.size()) {
+      return;
+    }
+    trace_path = std::filesystem::path(
+        std::wstring(buffer.data(), temp_length)) /
+        L"ai-browser-cef-bootstrap.trace";
   }
-  std::ofstream trace(
-      std::filesystem::path(std::wstring(buffer.data(), length)) /
-          L"ai-browser-cef-bootstrap.trace",
-      std::ios::binary | std::ios::app);
+
+  std::ofstream trace(trace_path, std::ios::binary | std::ios::app);
   if (trace) {
     trace << message << '\n';
     trace.flush();

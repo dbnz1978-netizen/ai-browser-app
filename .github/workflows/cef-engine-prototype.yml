@@ -793,9 +793,14 @@ jobs:
           $marker = Join-Path $profileRoot "cef-smoke.ready"
           $trace = Join-Path $profileRoot "cef-smoke.trace"
           $startupTrace = Join-Path $output "data/user-data/cef-prototype/cef-startup.trace"
-          $tempTrace = Join-Path $env:TEMP "ai-browser-cef-bootstrap.trace"
+          $bootstrapTraceDirectory = Join-Path $env:TEMP "ai-browser-cef-bootstrap-logs"
+          $tempTrace = Join-Path $bootstrapTraceDirectory "loader.trace"
           Remove-Item -LiteralPath $profileRoot -Recurse -Force -ErrorAction SilentlyContinue
-          Remove-Item -LiteralPath $startupTrace,$tempTrace -Force -ErrorAction SilentlyContinue
+          Remove-Item -LiteralPath $startupTrace,$bootstrapTraceDirectory -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Path $bootstrapTraceDirectory -Force | Out-Null
+          & "$env:WINDIR\\System32\\icacls.exe" $bootstrapTraceDirectory /setintegritylevel "(OI)(CI)L"
+          if ($LASTEXITCODE -ne 0) { throw "Could not set a low-integrity label on the CI-only renderer trace directory." }
+          $env:AI_BROWSER_CEF_BOOTSTRAP_TRACE = $tempTrace
 
           $env:AI_BROWSER_CEF_SMOKE_TEST = "1"
           $env:AI_BROWSER_CEF_PROFILE_ROOT = $profileRoot
@@ -1003,6 +1008,7 @@ jobs:
             Remove-Item Env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY -ErrorAction SilentlyContinue
             Remove-Item Env:AI_BROWSER_CEF_COOKIE_TEST_MODE -ErrorAction SilentlyContinue
             Remove-Item Env:AI_BROWSER_CEF_SANDBOX_BUILD -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_BOOTSTRAP_TRACE -ErrorAction SilentlyContinue
             if ($process) {
               $process.Refresh()
               if (-not $process.HasExited) { & "$env:WINDIR/System32/taskkill.exe" /PID $process.Id /T /F | Out-Null }
