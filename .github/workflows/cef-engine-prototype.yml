@@ -822,12 +822,13 @@ jobs:
             if (-not (Test-Path -LiteralPath $testCertFile -PathType Leaf)) {
               throw "Temporary CI signing certificate export failed."
             }
-            Write-Host "[CEF-SANDBOX] Adding the temporary certificate to the CurrentUser Root store with certutil."
-            & "$env:WINDIR\System32\certutil.exe" -user -addstore -f Root $testCertFile
-            if ($LASTEXITCODE -ne 0) { throw "certutil failed to trust the temporary CI certificate in Root (exit $LASTEXITCODE)." }
-            Write-Host "[CEF-SANDBOX] Adding the temporary certificate to TrustedPublisher with certutil."
-            & "$env:WINDIR\System32\certutil.exe" -user -addstore -f TrustedPublisher $testCertFile
-            if ($LASTEXITCODE -ne 0) { throw "certutil failed to trust the temporary CI certificate in TrustedPublisher (exit $LASTEXITCODE)." }
+            # Hosted Windows runners allow machine-store writes, while
+            # CurrentUser\Root operations stall in this runner environment.
+            # The runner VM is disposable, so trust only this ephemeral CI
+            # certificate at LocalMachine scope and remove it in finally.
+            Write-Host "[CEF-SANDBOX] Adding the temporary certificate to LocalMachine Root with certutil."
+            & "$env:WINDIR\System32\certutil.exe" -addstore -f Root $testCertFile
+            if ($LASTEXITCODE -ne 0) { throw "certutil failed to trust the temporary CI certificate in LocalMachine Root (exit $LASTEXITCODE)." }
             Write-Host "[CEF-SANDBOX] Temporary CI certificate trust installation completed."
 
             # The bootstrap EXE, chrome_elf.dll and AI Browser client DLL
@@ -950,9 +951,8 @@ jobs:
               if (-not $process.HasExited) { & "$env:WINDIR/System32/taskkill.exe" /PID $process.Id /T /F | Out-Null }
             }
             if ($testCertThumbprint) {
-              foreach ($store in @("My", "Root", "TrustedPublisher")) {
-                & "$env:WINDIR\System32\certutil.exe" -user -delstore $store $testCertThumbprint | Out-Null
-              }
+              & "$env:WINDIR\System32\certutil.exe" -delstore Root $testCertThumbprint | Out-Null
+              & "$env:WINDIR\System32\certutil.exe" -user -delstore My $testCertThumbprint | Out-Null
             }
             Remove-Item -LiteralPath $testCertFile -Force -ErrorAction SilentlyContinue
           }
