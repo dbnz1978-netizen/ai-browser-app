@@ -1734,8 +1734,18 @@ class BrowserWindow final : public CefWindowDelegate,
       ActivateTab(activation_index);
     } else if (active_tab_index_ < 0 ||
                active_tab_index_ >= static_cast<int>(tabs_.size()) ||
-               !tabs_[active_tab_index_].browser_view) {
-      ActivateTab(0);
+               !tabs_[active_tab_index_].browser_view ||
+               !tabs_[active_tab_index_].filtered_visible) {
+      int first_visible_ready_tab = -1;
+      for (size_t i = 0; i < tabs_.size(); ++i) {
+        if (tabs_[i].filtered_visible && tabs_[i].browser_view) {
+          first_visible_ready_tab = static_cast<int>(i);
+          break;
+        }
+      }
+      if (first_visible_ready_tab >= 0) {
+        ActivateTab(first_visible_ready_tab);
+      }
     } else if (created_any_browser_view) {
       ActivateTab(active_tab_index_);
     }
