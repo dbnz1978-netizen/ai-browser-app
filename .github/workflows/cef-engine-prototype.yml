@@ -104,6 +104,7 @@ jobs:
 
       - name: Build CEF host
         shell: pwsh
+        timeout-minutes: 25
         run: |
           cmake --build cef-build --config Release --target cefsimple --parallel 2
           if ($LASTEXITCODE -ne 0) { throw "CEF host compilation failed." }
