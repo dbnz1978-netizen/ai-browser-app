@@ -999,8 +999,8 @@ bool ProfileCookieVisitor::Visit(const CefCookie& cookie,
                                  int total,
                                  bool& delete_cookie) {
   delete_cookie = false;
-  if (cookie.name.ToString() == expected_name_ &&
-      cookie.value.ToString() == expected_value_) {
+  if (CefString(&cookie.name).ToString() == expected_name_ &&
+      CefString(&cookie.value).ToString() == expected_value_) {
     found_ = true;
   }
   if (total > 0 && count + 1 >= total) {
