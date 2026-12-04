@@ -46,10 +46,30 @@ void AppendStartupTrace(const std::filesystem::path& app_data,
   }
 }
 
+void AppendBootstrapTrace(const std::string& message) {
+  std::vector<wchar_t> buffer(32768);
+  const DWORD length = GetTempPathW(
+      static_cast<DWORD>(buffer.size()), buffer.data());
+  if (length == 0 || length >= buffer.size()) {
+    return;
+  }
+  std::ofstream trace(
+      std::filesystem::path(std::wstring(buffer.data(), length)) /
+          L"ai-browser-cef-bootstrap.trace",
+      std::ios::binary | std::ios::app);
+  if (trace) {
+    trace << message << '\\n';
+    trace.flush();
+  }
+}
+
 int RunMain(HINSTANCE instance, void* sandbox_info) {
+  AppendBootstrapTrace("RunMain-entered");
   CefMainArgs main_args(instance);
 
+  AppendBootstrapTrace("before-CefExecuteProcess");
   const int process_code = CefExecuteProcess(main_args, nullptr, sandbox_info);
+  AppendBootstrapTrace("after-CefExecuteProcess: " + std::to_string(process_code));
   if (process_code >= 0) {
     return process_code;
   }
