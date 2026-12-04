@@ -150,10 +150,12 @@ jobs:
 
       - name: Sign CEF bootstrap test binaries with a temporary CI certificate
         shell: pwsh
+        timeout-minutes: 10
         run: |
           # CEF 138+ Windows sandbox uses a bootstrap EXE and a client DLL.
           # The bootstrap requires Authenticode signatures. This short-lived
           # self-signed certificate is used only by this CI smoke test.
+          Write-Host "[SIGN] Starting CEF signing diagnostic."
           $cefRoots = @(Get-ChildItem -Path "cef-build/third_party/cef" -Directory -Filter "cef_binary_*_windows64")
           if ($cefRoots.Count -ne 1) {
             throw "Expected one extracted Windows x64 CEF distribution, found $($cefRoots.Count)."
@@ -166,25 +168,51 @@ jobs:
             if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
               throw "CEF bootstrap signing input is missing: $path"
             }
+            $info = Get-Item -LiteralPath $path
+            Write-Host "[SIGN] Input ready: $name ($($info.Length) bytes)."
           }
 
+          Write-Host "[SIGN] Creating temporary code-signing certificate..."
           $certificate = New-SelfSignedCertificate -DnsName "ai-browser-ci-signing.invalid" -Type CodeSigningCert -CertStoreLocation 'Cert:\CurrentUser\My' -KeyExportPolicy Exportable -NotAfter (Get-Date).AddDays(2)
+          if (-not $certificate) {
+            throw "New-SelfSignedCertificate returned no certificate."
+          }
+          Write-Host "[SIGN] Certificate created: $($certificate.Thumbprint)."
+
           $certificatePath = Join-Path $env:TEMP "ai-browser-ci-signing.cer"
+          Write-Host "[SIGN] Exporting certificate..."
           Export-Certificate -Cert $certificate -FilePath $certificatePath | Out-Null
+          Write-Host "[SIGN] Certificate exported: $certificatePath."
+
+          Write-Host "[SIGN] Importing certificate into TrustedPublisher..."
           Import-Certificate -FilePath $certificatePath -CertStoreLocation 'Cert:\CurrentUser\TrustedPublisher' | Out-Null
+          Write-Host "[SIGN] TrustedPublisher import completed."
+
+          Write-Host "[SIGN] Importing certificate into Root..."
           Import-Certificate -FilePath $certificatePath -CertStoreLocation 'Cert:\CurrentUser\Root' | Out-Null
+          Write-Host "[SIGN] Root import completed."
 
           foreach ($name in $binaryNames) {
             $path = Join-Path $output $name
-            Set-AuthenticodeSignature -FilePath $path -Certificate $certificate -HashAlgorithm SHA256 | Out-Null
+            Write-Host "[SIGN] Signing $name..."
+            $timer = [System.Diagnostics.Stopwatch]::StartNew()
+            $signResult = Set-AuthenticodeSignature -FilePath $path -Certificate $certificate -HashAlgorithm SHA256
+            $timer.Stop()
+            Write-Host "[SIGN] Set-AuthenticodeSignature returned for $name after $($timer.Elapsed.TotalSeconds) seconds: $($signResult.Status)."
+            if ($signResult.Status -ne "Valid") {
+              throw "Authenticode signing failed for $name. Status: $($signResult.Status)"
+            }
+
+            Write-Host "[SIGN] Verifying signature for $name..."
             $signature = Get-AuthenticodeSignature -FilePath $path
             if ($signature.Status -ne "Valid" -or $signature.SignerCertificate.Thumbprint -ne $certificate.Thumbprint) {
               throw "Authenticode signature verification failed for $name. Status: $($signature.Status)"
             }
-            Write-Host "$name signed and verified with CI certificate $($certificate.Thumbprint)."
+            Write-Host "[SIGN] $name signed and verified."
           }
 
           "CEF bootstrap binaries signed and verified with a temporary CI certificate." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          Write-Host "[SIGN] All CEF bootstrap binaries signed and verified successfully."
 
       - name: Smoke test startup of two independent CEF browser contexts
         shell: pwsh
