@@ -692,13 +692,13 @@ class BrowserWindow final : public CefWindowDelegate,
   IMPLEMENT_REFCOUNTING(BrowserWindow);
 };
 
-}  // namespace
-
 void ProfileRequestContextHandler::OnRequestContextInitialized(
     CefRefPtr<CefRequestContext> request_context) {
   // CEF guarantees this callback runs on the browser-process UI thread.
   owner_->OnProfileRequestContextInitialized(profile_id_, request_context);
 }
+
+}  // namespace
 
 SimpleApp::SimpleApp(std::wstring profile_root)
     : profile_root_(std::move(profile_root)) {}
