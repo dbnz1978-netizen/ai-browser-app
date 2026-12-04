@@ -110,6 +110,21 @@ jobs:
           }
 
           $output = Join-Path $cefRoots[0].FullName "tests/cefsimple/Release"
+          $bootstrapSource = Join-Path $cefRoots[0].FullName "Release/bootstrap.exe"
+          $bootstrapTarget = Join-Path $output "cefsimple.exe"
+          if (-not (Test-Path -LiteralPath $bootstrapSource -PathType Leaf)) {
+            throw "The official CEF bootstrap.exe is missing from the binary distribution: $bootstrapSource"
+          }
+          if (-not (Test-Path -LiteralPath $bootstrapTarget -PathType Leaf)) {
+            throw "The renamed CEF bootstrap executable is missing: $bootstrapTarget"
+          }
+          $bootstrapSourceHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $bootstrapSource).Hash
+          $bootstrapTargetHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $bootstrapTarget).Hash
+          if ($bootstrapSourceHash -ne $bootstrapTargetHash) {
+            throw "cefsimple.exe is not the official bootstrap.exe renamed by the CEF target."
+          }
+          Write-Host "[CEF-BOOTSTRAP] Output EXE matches the official CEF bootstrap.exe."
+
           $requiredFiles = @(
             "cefsimple.exe",
             "cefsimple.dll",
@@ -260,7 +275,7 @@ jobs:
           $trace = Join-Path $profileRoot "cef-smoke.trace"
           $startupTrace = Join-Path $output "data/user-data/cef-prototype/cef-startup.trace"
           $log = Join-Path $output "data/user-data/cef-prototype/cef.log"
-          $bootstrapTrace = Join-Path $env:TEMP "ai-browser-cef-bootstrap.trace"
+          $bootstrapTrace = Join-Path ([System.IO.Path]::GetTempPath()) "ai-browser-cef-bootstrap.trace"
 
           # Verify the DLL entry point before invoking the CEF bootstrap.
           # CEF M138+ requires an exported RunWinMain function in the client DLL.
@@ -290,8 +305,11 @@ jobs:
           $process = $null
 
           try {
-            Write-Host "[CEF-BOOTSTRAP] Launching bootstrap with explicit module cefsimple."
-            $process = Start-Process -FilePath $exe -ArgumentList @("--module=cefsimple") -WorkingDirectory $output -PassThru
+            # The CEF target renames bootstrap.exe to cefsimple.exe beside
+            # cefsimple.dll. Per the upstream sandbox documentation this makes
+            # the bootstrap load the matching DLL automatically.
+            Write-Host "[CEF-BOOTSTRAP] Launching renamed bootstrap; resolving cefsimple.dll by executable name."
+            $process = Start-Process -FilePath $exe -WorkingDirectory $output -PassThru
 
             $ready = $false
             for ($attempt = 0; $attempt -lt 35; $attempt++) {
