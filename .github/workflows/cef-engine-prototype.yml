@@ -148,7 +148,7 @@ jobs:
           $env:AI_BROWSER_CEF_PROFILE_ROOT = $profileRoot
           $env:AI_BROWSER_CEF_SMOKE_DYNAMIC_TABS = "1"
           $env:AI_BROWSER_CEF_SMOKE_PROFILE_MANAGER = "1"
-          $env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY = "0"
+          $env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY = "1"
           Remove-Item -LiteralPath $profileRoot -Recurse -Force -ErrorAction SilentlyContinue
           $marker = Join-Path $profileRoot "cef-smoke.ready"
           $trace = Join-Path $profileRoot "cef-smoke.trace"
@@ -801,7 +801,7 @@ jobs:
           $env:AI_BROWSER_CEF_PROFILE_ROOT = $profileRoot
           $env:AI_BROWSER_CEF_SMOKE_DYNAMIC_TABS = "1"
           $env:AI_BROWSER_CEF_SMOKE_PROFILE_MANAGER = "1"
-          $env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY = "1"
+          $env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY = "0"
           Remove-Item Env:AI_BROWSER_CEF_COOKIE_TEST_MODE -ErrorAction SilentlyContinue
 
           $process = $null
