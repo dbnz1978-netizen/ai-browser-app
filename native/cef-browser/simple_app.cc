@@ -629,13 +629,14 @@ class BrowserWindow final : public CefWindowDelegate,
 
     const std::string mode = GetCookieTestMode();
     if (mode == "write") {
-      const std::string cookie_name = "ai_browser_session_probe";
-      const std::string cookie_url = "https://example.com/";
+      const char cookie_name[] = "ai_browser_session_probe";
+      const CefString cookie_url = L"https://example.com/";
       for (auto& tab : tabs_) {
         CefCookie cookie;
-        CefString(&cookie.name) = cookie_name;
-        CefString(&cookie.value) = ExpectedCookieValue(tab.id);
-        CefString(&cookie.path) = "/";
+        const std::string expected_value = ExpectedCookieValue(tab.id);
+        CefString(&cookie.name).FromASCII(cookie_name);
+        CefString(&cookie.value).FromASCII(expected_value.c_str());
+        CefString(&cookie.path).FromASCII("/");
         cookie.has_expires = false;  // persist_session_cookies stores this cookie.
         const bool accepted = tab.cookie_manager->SetCookie(
             cookie_url, cookie, new ProfileCookieSetCallback(this, tab.id));
@@ -651,7 +652,7 @@ class BrowserWindow final : public CefWindowDelegate,
 
     if (mode == "verify") {
       const std::string cookie_name = "ai_browser_session_probe";
-      const std::string cookie_url = "https://example.com/";
+      const CefString cookie_url = L"https://example.com/";
       for (auto& tab : tabs_) {
         const bool accepted = tab.cookie_manager->VisitUrlCookies(
             cookie_url, true,
