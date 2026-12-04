@@ -5,6 +5,7 @@ on:
     branches:
       - prototype/cef-engine
       - prototype/cef-library-loader
+      - prototype/cef-library-loader-retry
     paths:
       - ".github/workflows/cef-engine-prototype.yml"
       - "native/cef-browser/**"
