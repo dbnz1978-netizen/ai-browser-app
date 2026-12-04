@@ -236,6 +236,17 @@ jobs:
             if ($smokeTrace -notmatch "profile-tab-added-3") { throw "CEF did not add the third profile dynamically." }
             if ($smokeTrace -notmatch "profile-request-contexts-isolated-all-3") { throw "All three profile contexts were not independently isolated." }
             if ($smokeTrace -notmatch "browser-created-3") { throw "CEF did not create the third browser instance." }
+            if ($smokeTrace -notmatch "profile-metadata-saved-3") { throw "The third profile metadata was not saved." }
+
+            $metadataPath = Join-Path $profileRoot "profiles.json"
+            if (-not (Test-Path -LiteralPath $metadataPath -PathType Leaf)) { throw "Persistent profile metadata file is missing." }
+            $profileState = Get-Content -LiteralPath $metadataPath -Raw | ConvertFrom-Json
+            if ($profileState.schema_version -ne 1) { throw "Unexpected profile metadata schema version." }
+            if (@($profileState.profiles).Count -ne 3) { throw "Expected three saved profiles after creating the third account." }
+            $savedThirdProfile = @($profileState.profiles | Where-Object { $_.id -eq 3 }) | Select-Object -First 1
+            if (-not $savedThirdProfile) { throw "The third profile record is missing from profiles.json." }
+            if ($savedThirdProfile.name -ne "Аккаунт 3") { throw "The third profile name was not persisted correctly." }
+            if ($savedThirdProfile.color_index -lt 0 -or $savedThirdProfile.color_index -gt 5) { throw "The third profile color index is invalid." }
 
             foreach ($account in @("account-1", "account-2", "account-3")) {
               $path = Join-Path $profileRoot $account
@@ -318,10 +329,17 @@ jobs:
             if ($verifyTrace -notmatch "cookie-persistence-verified") { throw "Cookie values were not verified after restart." }
             if ($verifyTrace -notmatch "profile-request-contexts-isolated") { throw "Profile contexts were not isolated after restart." }
             if ($verifyTrace -notmatch "browser-created-1" -or $verifyTrace -notmatch "browser-created-2") { throw "Both profile browsers were not restored after restart." }
-            if ($verifyTrace -notmatch "profile-tab-added-3") { throw "Third profile was not dynamically added after restart." }
+            if ($verifyTrace -notmatch "profile-list-loaded-3") { throw "Saved profile list was not loaded from disk after restart." }
+            if ($verifyTrace -notmatch "profile-tab-loaded-3") { throw "Third profile was not restored from profiles.json after restart." }
             if ($verifyTrace -notmatch "profile-request-contexts-isolated-all-3") { throw "All three profile contexts were not isolated after restart." }
             if ($verifyTrace -notmatch "browser-created-3") { throw "Third browser view was not restored after restart." }
             if (-not (Test-Path -LiteralPath (Join-Path $profileRoot "account-3") -PathType Container)) { throw "Third profile directory is missing after restart." }
+            $metadataPath = Join-Path $profileRoot "profiles.json"
+            if (-not (Test-Path -LiteralPath $metadataPath -PathType Leaf)) { throw "Profile metadata file is missing after restart." }
+            $profileState = Get-Content -LiteralPath $metadataPath -Raw | ConvertFrom-Json
+            if ($profileState.schema_version -ne 1 -or @($profileState.profiles).Count -ne 3) { throw "Persisted profile metadata is invalid after restart." }
+            $restoredThirdProfile = @($profileState.profiles | Where-Object { $_.id -eq 3 }) | Select-Object -First 1
+            if (-not $restoredThirdProfile -or $restoredThirdProfile.name -ne "Аккаунт 3") { throw "Third profile metadata did not survive restart." }
 
             if (-not $process.WaitForExit(30000)) { throw "CEF verification process did not close cleanly after readiness." }
             if ($process.ExitCode -ne 0) { throw "CEF verification process exited with code $($process.ExitCode)." }
