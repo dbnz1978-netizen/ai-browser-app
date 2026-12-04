@@ -387,8 +387,18 @@ class BrowserWindow final : public CefWindowDelegate,
       return;
     }
 
-    if (!request_context || !it->request_context ||
-        !it->request_context->IsSame(request_context)) {
+    if (!request_context) {
+      WriteSmokeTrace(profile_root_,
+                      "profile-request-context-callback-null-" +
+                          std::to_string(profile_id));
+      return;
+    }
+    // Be robust if CEF delivers the initialization callback before the
+    // CreateContext call has assigned its returned reference to the tab.
+    if (!it->request_context) {
+      it->request_context = request_context;
+    }
+    if (!it->request_context->IsSame(request_context)) {
       WriteSmokeTrace(profile_root_,
                       "profile-request-context-callback-mismatch-" +
                           std::to_string(profile_id));
