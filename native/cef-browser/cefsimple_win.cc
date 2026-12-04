@@ -124,6 +124,7 @@ int RunMain(HINSTANCE instance, void* sandbox_info) {
     }
     return 2;
   }
+  AppendStartupTrace(app_data, "sandbox-info-received-from-bootstrap");
 #else
   // The standard public CEF binary distribution does not include the matching
   // M138+ Windows bootstrap. This explicit no-sandbox mode is for CI

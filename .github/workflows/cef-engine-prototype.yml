@@ -739,4 +739,148 @@ jobs:
             }
           }
 
+      - name: Build and smoke-test production CEF sandbox bootstrap
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $roots = @(Get-ChildItem "third_party/cef-project/third_party/cef" -Directory -Filter "cef_binary_*_windows64")
+          if ($roots.Count -ne 1) { throw "Expected one extracted Windows x64 CEF source distribution." }
+          $sourceRoot = $roots[0].FullName
+          $sandboxBuild = Join-Path $PWD "cef-sandbox-build"
+          $env:AI_BROWSER_CEF_SANDBOX_BUILD = "1"
+
+          Write-Host "[CEF-SANDBOX] Configuring a separate USE_SANDBOX=ON build."
+          cmake -S third_party/cef-project -B $sandboxBuild -G "Visual Studio 17 2022" -A x64 -DWITH_EXAMPLES=OFF -DUSE_SANDBOX=ON
+          if ($LASTEXITCODE -ne 0) { throw "Sandbox-enabled CEF CMake configuration failed." }
+
+          $cache = Get-Content -LiteralPath (Join-Path $sandboxBuild "CMakeCache.txt") -Raw
+          if ($cache -notmatch "USE_SANDBOX:BOOL=ON") { throw "Sandbox build was not configured with USE_SANDBOX=ON." }
+
+          Write-Host "[CEF-SANDBOX] Building the CEF bootstrap-backed client DLL."
+          cmake --build $sandboxBuild --config Release --target cefsimple --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw "Sandbox-enabled CEF client DLL compilation failed." }
+
+          $output = Join-Path $sandboxBuild "third_party/cef/$($roots[0].Name)/tests/cefsimple/Release"
+          $exe = Join-Path $output "cefsimple.exe"
+          $dll = Join-Path $output "cefsimple.dll"
+          $chromeElf = Join-Path $output "chrome_elf.dll"
+          $libcef = Join-Path $output "libcef.dll"
+          foreach ($file in @($exe,$dll,$chromeElf,$libcef)) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+              throw "Sandbox bootstrap output is missing: $file"
+            }
+            if ((Get-Item -LiteralPath $file).Length -le 0) {
+              throw "Sandbox bootstrap output is empty: $file"
+            }
+            Write-Host "[CEF-SANDBOX] Built $(Split-Path $file -Leaf), SHA-256=$((Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash)"
+          }
+
+          $requiredResources = @("icudtl.dat","resources.pak","locales")
+          foreach ($name in $requiredResources) {
+            $path = Join-Path $output $name
+            if (-not (Test-Path -LiteralPath $path)) { throw "Sandbox runtime resource is missing: $name" }
+          }
+
+          $signatureExe = Get-AuthenticodeSignature -LiteralPath $exe
+          $signatureElf = Get-AuthenticodeSignature -LiteralPath $chromeElf
+          Write-Host "[CEF-SANDBOX] bootstrap signature status=$($signatureExe.Status); chrome_elf signature status=$($signatureElf.Status)"
+          if ($signatureExe.SignerCertificate) {
+            Write-Host "[CEF-SANDBOX] bootstrap signer thumbprint=$($signatureExe.SignerCertificate.Thumbprint)"
+          }
+          if ($signatureElf.SignerCertificate) {
+            Write-Host "[CEF-SANDBOX] chrome_elf signer thumbprint=$($signatureElf.SignerCertificate.Thumbprint)"
+          }
+
+          $profileRoot = Join-Path $env:TEMP "ai-browser-cef-sandbox-profile"
+          $marker = Join-Path $profileRoot "cef-smoke.ready"
+          $trace = Join-Path $profileRoot "cef-smoke.trace"
+          $startupTrace = Join-Path $output "data/user-data/cef-prototype/cef-startup.trace"
+          $tempTrace = Join-Path $env:TEMP "ai-browser-cef-bootstrap.trace"
+          Remove-Item -LiteralPath $profileRoot -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item -LiteralPath $startupTrace,$tempTrace -Force -ErrorAction SilentlyContinue
+
+          $env:AI_BROWSER_CEF_SMOKE_TEST = "1"
+          $env:AI_BROWSER_CEF_PROFILE_ROOT = $profileRoot
+          $env:AI_BROWSER_CEF_SMOKE_DYNAMIC_TABS = "1"
+          $env:AI_BROWSER_CEF_SMOKE_PROFILE_MANAGER = "1"
+          $env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY = "1"
+          Remove-Item Env:AI_BROWSER_CEF_COOKIE_TEST_MODE -ErrorAction SilentlyContinue
+
+          $process = $null
+          try {
+            Write-Host "[CEF-SANDBOX] Starting official CEF bootstrap with the AI Browser client DLL."
+            $process = Start-Process -FilePath $exe -WorkingDirectory $output -PassThru
+            Write-Host "[CEF-SANDBOX] Started bootstrap PID=$($process.Id)"
+            $ready = $false
+            $rendererSeen = $false
+
+            for ($attempt = 0; $attempt -lt 60; $attempt++) {
+              Start-Sleep -Seconds 1
+              if (Test-Path -LiteralPath $marker -PathType Leaf) { $ready = $true; break }
+              $process.Refresh()
+              if ($process.HasExited) {
+                throw "Sandbox bootstrap exited before readiness (code $($process.ExitCode))."
+              }
+              try {
+                $children = @(Get-CimInstance Win32_Process | Where-Object { $_.ParentProcessId -eq $process.Id })
+                if ($children | Where-Object { $_.CommandLine -match "--type=(renderer|gpu-process|utility)" }) {
+                  $rendererSeen = $true
+                }
+              } catch {}
+            }
+
+            if (-not $ready) {
+              foreach ($file in @($tempTrace,$startupTrace,$trace)) {
+                if (Test-Path -LiteralPath $file -PathType Leaf) {
+                  Write-Host "[CEF-SANDBOX] Diagnostics from $file"
+                  Get-Content -LiteralPath $file -Tail 120 | Write-Host
+                }
+              }
+              throw "Sandbox bootstrap did not complete the three-profile smoke test."
+            }
+
+            if (-not (Test-Path -LiteralPath $startupTrace -PathType Leaf)) {
+              throw "Sandbox startup trace is missing."
+            }
+            $startup = Get-Content -LiteralPath $startupTrace -Raw
+            if ($startup -notmatch "sandbox-info-received-from-bootstrap") {
+              throw "CEF did not receive sandbox_info from the official bootstrap."
+            }
+            if ($startup -match "sandbox-disabled-development-build|sandbox-info-missing") {
+              throw "Sandbox startup trace contains a disabled or missing-sandbox marker."
+            }
+
+            $smoke = Get-Content -LiteralPath $trace -Raw
+            foreach ($required in @(
+              "profile-request-contexts-isolated-all-3",
+              "browser-created-1",
+              "browser-created-2",
+              "browser-created-3",
+              "profile-manager-search-cleared-3"
+            )) {
+              if ($smoke -notmatch [regex]::Escape($required)) {
+                throw "Sandbox smoke test is missing marker: $required"
+              }
+            }
+
+            if (-not $process.WaitForExit(30000)) { throw "Sandbox bootstrap did not close cleanly after readiness." }
+            if ($process.ExitCode -ne 0) { throw "Sandbox bootstrap exited with code $($process.ExitCode)." }
+            Write-Host "[CEF-SANDBOX] Bootstrap passed: sandbox_info received, three independent profiles initialized, and CEF shut down cleanly."
+            Write-Host "[CEF-SANDBOX] Renderer child process observed=$rendererSeen"
+          }
+          finally {
+            Remove-Item Env:AI_BROWSER_CEF_SMOKE_TEST -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_PROFILE_ROOT -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_SMOKE_DYNAMIC_TABS -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_SMOKE_PROFILE_MANAGER -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_COOKIE_TEST_MODE -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_SANDBOX_BUILD -ErrorAction SilentlyContinue
+            if ($process) {
+              $process.Refresh()
+              if (-not $process.HasExited) { & "$env:WINDIR/System32/taskkill.exe" /PID $process.Id /T /F | Out-Null }
+            }
+          }
+
+
 
