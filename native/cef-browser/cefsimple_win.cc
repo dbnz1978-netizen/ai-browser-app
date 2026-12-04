@@ -12,6 +12,13 @@
 #include "include/cef_app.h"
 #include "include/cef_sandbox_win.h"
 #include "include/cef_version_info.h"
+
+#if defined(CEF_USE_BOOTSTRAP)
+#include "include/base/cef_logging.h"
+#include "include/wrapper/cef_certificate_util_win.h"
+#include "include/wrapper/cef_library_loader.h"
+#include "include/wrapper/cef_util_win.h"
+#endif
 #include "tests/cefsimple/simple_app.h"
 
 namespace {
@@ -63,9 +70,153 @@ void AppendBootstrapTrace(const std::string& message) {
   }
 }
 
-int RunMain(HINSTANCE instance, void* sandbox_info) {
+
+#if defined(CEF_USE_BOOTSTRAP)
+
+constexpr char kRequiredThumbprint[] = "";
+constexpr bool kAllowUnsigned = false;
+constexpr bool kRequireMatchingThumbprints = false;
+
+#if CEF_API_ADDED(15101)
+constexpr char kCefCertificateThumbprint[] =
+    "3906F72B1D5FA45A6334A8590495FAEB93347E5B";
+#endif
+
+static_assert(sizeof(kRequiredThumbprint) == 1 ||
+                  sizeof(kRequiredThumbprint) ==
+                      cef_certificate_util::kThumbprintLength + 1,
+              "Invalid required Authenticode thumbprint.");
+
+HMODULE GetClientModuleHandle() {
+  HMODULE module = nullptr;
+  const BOOL success = GetModuleHandleExW(
+      GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+          GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+      reinterpret_cast<LPCWSTR>(&GetClientModuleHandle), &module);
+  if (!success || !module) {
+    throw std::runtime_error(
+        "Could not resolve the AI Browser client DLL module.");
+  }
+  return module;
+}
+
+const char* RequiredThumbprint(std::string* executable_thumbprint) {
+  if constexpr (sizeof(kRequiredThumbprint) ==
+                cef_certificate_util::kThumbprintLength + 1) {
+    return kRequiredThumbprint;
+  }
+  if (!kAllowUnsigned && kRequireMatchingThumbprints &&
+      executable_thumbprint &&
+      executable_thumbprint->length() ==
+          cef_certificate_util::kThumbprintLength) {
+    return executable_thumbprint->c_str();
+  }
+  return nullptr;
+}
+
+bool VerifyCodeSigningAndLoad(CefScopedLibraryLoader& library_loader,
+                              cef_version_info_t* version_info) {
+  cef::logging::ScopedEarlySupport scoped_logging({});
+  AppendBootstrapTrace("cef-library-loader-started");
+
+  if (!version_info) {
+    AppendBootstrapTrace("cef-version-info-missing");
+    return false;
+  }
+
+  if (library_loader.LoadInSubProcessAssert(version_info)) {
+    AppendBootstrapTrace("cef-library-loaded-subprocess");
+    const std::wstring command_line = GetCommandLineW();
+    if (command_line.find(L"--type=renderer") != std::wstring::npos) {
+      AppendBootstrapTrace("cef-library-loaded-renderer");
+    }
+    return true;
+  }
+
+  std::string executable_thumbprint;
+  const std::wstring& executable_path = cef_util::GetExePath();
+  cef_certificate_util::ThumbprintsInfo executable_info;
+  cef_certificate_util::ValidateCodeSigningAssert(
+      executable_path, RequiredThumbprint(nullptr), kAllowUnsigned,
+      &executable_info);
+  if (executable_info.IsSignedAndValid()) {
+    executable_thumbprint = executable_info.valid_thumbprints[0];
+    if (executable_thumbprint.length() !=
+        cef_certificate_util::kThumbprintLength) {
+      throw std::runtime_error(
+          "Unexpected executable certificate thumbprint length.");
+    }
+  }
+
+  const std::wstring client_dll_path =
+      cef_util::GetModulePath(GetClientModuleHandle());
+  cef_certificate_util::ValidateCodeSigningAssert(
+      client_dll_path, RequiredThumbprint(&executable_thumbprint),
+      kAllowUnsigned);
+
+  std::wstring libcef_dll_path;
+  const char* libcef_thumbprint =
+      RequiredThumbprint(&executable_thumbprint);
+  bool libcef_allow_unsigned = kAllowUnsigned;
+
+#if CEF_API_ADDED(15101)
+  if (version_info->size >= CEF_VERSION_INFO_SIZE_WITH_INSTALLER_ERROR &&
+      version_info->libcef_path) {
+    libcef_dll_path = version_info->libcef_path;
+    if (!version_info->libcef_is_bundled) {
+      libcef_thumbprint = kCefCertificateThumbprint;
+      libcef_allow_unsigned = false;
+    }
+  } else
+#endif
+  {
+    const size_t separator = executable_path.find_last_of(L"/\\");
+    if (separator == std::wstring::npos) {
+      throw std::runtime_error(
+          "Could not resolve the executable directory for libcef.dll.");
+    }
+    libcef_dll_path =
+        executable_path.substr(0, separator + 1) + L"libcef.dll";
+  }
+
+  const bool loaded = library_loader.LoadInMainAssert(
+      libcef_dll_path.c_str(), libcef_thumbprint, libcef_allow_unsigned,
+      version_info);
+  if (loaded) {
+    AppendBootstrapTrace("cef-code-signatures-validated");
+    AppendBootstrapTrace("cef-library-loaded-main");
+  }
+  return loaded;
+}
+
+#endif  // defined(CEF_USE_BOOTSTRAP)
+
+
+int RunMain(HINSTANCE instance,
+            void* sandbox_info,
+            cef_version_info_t* version_info) {
   AppendBootstrapTrace("RunMain-entered");
   CefMainArgs main_args(instance);
+#if defined(CEF_USE_BOOTSTRAP)
+  if (!sandbox_info) {
+    AppendBootstrapTrace("sandbox-info-missing");
+    return 2;
+  }
+  AppendBootstrapTrace("sandbox-info-received-from-bootstrap");
+
+  CefScopedLibraryLoader library_loader;
+  try {
+    if (!VerifyCodeSigningAndLoad(library_loader, version_info)) {
+      AppendBootstrapTrace("cef-library-load-failed");
+      return 4;
+    }
+  } catch (const std::exception& error) {
+    AppendBootstrapTrace(std::string("cef-library-loader-error: ") + error.what());
+    return 4;
+  }
+#else
+  UNREFERENCED_PARAMETER(version_info);
+#endif
 
   AppendBootstrapTrace("before-CefExecuteProcess");
   const int process_code = CefExecuteProcess(main_args, nullptr, sandbox_info);
@@ -111,20 +262,9 @@ int RunMain(HINSTANCE instance, void* sandbox_info) {
 
   CefSettings settings;
 #if defined(CEF_USE_BOOTSTRAP)
-  // Production bootstrap builds must receive sandbox information from the
-  // matching official CEF bootstrap executable. Never continue without it.
-  if (!sandbox_info) {
-    AppendStartupTrace(app_data, "sandbox-info-missing");
-    if (!IsSmokeTest()) {
-      MessageBoxW(nullptr,
-                  L"Не удалось инициализировать защитную среду Chromium. "
-                  L"Браузер не будет запущен без песочницы.",
-                  L"AI Browser",
-                  MB_OK | MB_ICONERROR);
-    }
-    return 2;
-  }
   AppendStartupTrace(app_data, "sandbox-info-received-from-bootstrap");
+  AppendStartupTrace(app_data, "cef-library-loaded-main");
+  AppendStartupTrace(app_data, "cef-code-signatures-validated");
 #else
   // The standard public CEF binary distribution does not include the matching
   // M138+ Windows bootstrap. This explicit no-sandbox mode is for CI
@@ -169,10 +309,10 @@ CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance,
                                     LPWSTR command_line,
                                     int show_command,
                                     void* sandbox_info,
-                                    cef_version_info_t* /*version_info*/) {
+                                    cef_version_info_t* version_info) {
   UNREFERENCED_PARAMETER(command_line);
   UNREFERENCED_PARAMETER(show_command);
-  return RunMain(instance, sandbox_info);
+  return RunMain(instance, sandbox_info, version_info);
 }
 
 #else
@@ -191,7 +331,7 @@ int APIENTRY wWinMain(HINSTANCE instance,
   sandbox_info = scoped_sandbox.sandbox_info();
 #endif
 
-  return RunMain(instance, sandbox_info);
+  return RunMain(instance, sandbox_info, nullptr);
 }
 
 #endif

@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - prototype/cef-engine
+      - prototype/cef-library-loader
     paths:
       - ".github/workflows/cef-engine-prototype.yml"
       - "native/cef-browser/**"
@@ -79,6 +80,11 @@ jobs:
           $entrypoint = Get-Content -LiteralPath (Join-Path $target "cefsimple_win.cc") -Raw
           $appSource = Get-Content -LiteralPath (Join-Path $target "simple_app.cc") -Raw
           if ($entrypoint -notmatch "AppendBootstrapTrace" -or
+              $entrypoint -notmatch "CefScopedLibraryLoader" -or
+              $entrypoint -notmatch "LoadInSubProcessAssert" -or
+              $entrypoint -notmatch "LoadInMainAssert" -or
+              $entrypoint -notmatch "ValidateCodeSigningAssert" -or
+              $entrypoint -notmatch "kAllowUnsigned = false" -or
               $appSource -notmatch "profile-request-contexts-isolated" -or
               $appSource -notmatch 'include/views/cef_box_layout\.h' -or
               $appSource -notmatch 'include/views/cef_fill_layout\.h' -or
@@ -92,7 +98,7 @@ jobs:
               $appSource -notmatch 'AI_BROWSER_STORAGE_RESULT\|' -or
               $appSource -notmatch 'AllProfileStorageTestsSucceeded' -or
               $appSource -notmatch 'profile-manager-saved-') {
-            throw "The CEF target source tree does not contain the AI Browser entrypoint, profile code, and CEF Views layout include."
+            throw "The CEF target source tree is missing the AI Browser entrypoint, secure library loader/signature checks, profile code, or CEF Views layout includes."
           }
           Write-Host "[CEF-SOURCE] AI Browser CEF source replacement verified at $target"
 
@@ -741,7 +747,7 @@ jobs:
 
       - name: Build and smoke-test production CEF sandbox bootstrap
         shell: pwsh
-        timeout-minutes: 10
+        timeout-minutes: 20
         run: |
           $roots = @(Get-ChildItem "third_party/cef-project/third_party/cef" -Directory -Filter "cef_binary_*_windows64")
           if ($roots.Count -ne 1) { throw "Expected one extracted Windows x64 CEF source distribution." }
@@ -781,16 +787,6 @@ jobs:
             if (-not (Test-Path -LiteralPath $path)) { throw "Sandbox runtime resource is missing: $name" }
           }
 
-          $signatureExe = Get-AuthenticodeSignature -LiteralPath $exe
-          $signatureElf = Get-AuthenticodeSignature -LiteralPath $chromeElf
-          Write-Host "[CEF-SANDBOX] bootstrap signature status=$($signatureExe.Status); chrome_elf signature status=$($signatureElf.Status)"
-          if ($signatureExe.SignerCertificate) {
-            Write-Host "[CEF-SANDBOX] bootstrap signer thumbprint=$($signatureExe.SignerCertificate.Thumbprint)"
-          }
-          if ($signatureElf.SignerCertificate) {
-            Write-Host "[CEF-SANDBOX] chrome_elf signer thumbprint=$($signatureElf.SignerCertificate.Thumbprint)"
-          }
-
           $profileRoot = Join-Path $env:TEMP "ai-browser-cef-sandbox-profile"
           $marker = Join-Path $profileRoot "cef-smoke.ready"
           $trace = Join-Path $profileRoot "cef-smoke.trace"
@@ -807,7 +803,40 @@ jobs:
           Remove-Item Env:AI_BROWSER_CEF_COOKIE_TEST_MODE -ErrorAction SilentlyContinue
 
           $process = $null
+          $testCertThumbprint = $null
+          $testCertFile = Join-Path $env:TEMP "ai-browser-cef-ci-signing.cer"
           try {
+            # Temporary test signing exercises the strict Authenticode path
+            # without embedding a private release key in the repository.
+            Write-Host "[CEF-SANDBOX] Creating a temporary trusted CI code-signing certificate."
+            $testCertificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=AI Browser CI Sandbox Test" -CertStoreLocation "Cert:\CurrentUser\My" -KeyAlgorithm RSA -KeyLength 2048 -HashAlgorithm SHA256 -KeyExportPolicy Exportable -NotAfter (Get-Date).AddDays(2)
+            $testCertThumbprint = $testCertificate.Thumbprint
+            Export-Certificate -Cert $testCertificate -FilePath $testCertFile -Force | Out-Null
+            Import-Certificate -FilePath $testCertFile -CertStoreLocation "Cert:\CurrentUser\Root" | Out-Null
+            Import-Certificate -FilePath $testCertFile -CertStoreLocation "Cert:\CurrentUser\TrustedPublisher" | Out-Null
+
+            # This is a disposable CI build directory. Sign the bootstrap,
+            # chrome_elf.dll, client DLL and libcef.dll with one trusted test
+            # identity so no upstream binary is changed in a release package.
+            foreach ($binary in @($exe, $chromeElf, $dll, $libcef)) {
+              $signed = Set-AuthenticodeSignature -LiteralPath $binary -Certificate $testCertificate -HashAlgorithm SHA256
+              if ($signed.Status -ne "Valid") {
+                throw "CI Authenticode signing failed for $(Split-Path $binary -Leaf): $($signed.Status)"
+              }
+            }
+
+            $signatureExe = Get-AuthenticodeSignature -LiteralPath $exe
+            $signatureElf = Get-AuthenticodeSignature -LiteralPath $chromeElf
+            $signatureDll = Get-AuthenticodeSignature -LiteralPath $dll
+            $signatureLibcef = Get-AuthenticodeSignature -LiteralPath $libcef
+            foreach ($signature in @($signatureExe, $signatureElf, $signatureDll, $signatureLibcef)) {
+              if ($signature.Status -ne "Valid" -or
+                  $signature.SignerCertificate.Thumbprint -ne $testCertThumbprint) {
+                throw "A sandbox binary does not have a valid signature from the temporary CI certificate."
+              }
+            }
+            Write-Host "[CEF-SANDBOX] bootstrap, chrome_elf.dll, client DLL and libcef.dll: Authenticode=Valid; shared CI test signer=$testCertThumbprint"
+
             Write-Host "[CEF-SANDBOX] Starting official CEF bootstrap with the AI Browser client DLL."
             $process = Start-Process -FilePath $exe -WorkingDirectory $output -PassThru
             Write-Host "[CEF-SANDBOX] Started bootstrap PID=$($process.Id)"
@@ -849,6 +878,21 @@ jobs:
             if ($startup -match "sandbox-disabled-development-build|sandbox-info-missing") {
               throw "Sandbox startup trace contains a disabled or missing-sandbox marker."
             }
+            if ($startup -notmatch "cef-library-loaded-main" -or
+                $startup -notmatch "cef-code-signatures-validated") {
+              throw "The main process did not complete strict CEF library/signature validation."
+            }
+
+            if (-not (Test-Path -LiteralPath $tempTrace -PathType Leaf)) {
+              throw "CEF loader trace is missing."
+            }
+            $loaderTrace = Get-Content -LiteralPath $tempTrace -Raw
+            if ($loaderTrace -notmatch "cef-library-loaded-main" -or
+                $loaderTrace -notmatch "cef-code-signatures-validated" -or
+                $loaderTrace -notmatch "cef-library-loaded-subprocess" -or
+                $loaderTrace -notmatch "cef-library-loaded-renderer") {
+              throw "The CEF library loader did not validate the main process and a renderer subprocess."
+            }
 
             $smoke = Get-Content -LiteralPath $trace -Raw
             foreach ($required in @(
@@ -880,6 +924,12 @@ jobs:
               $process.Refresh()
               if (-not $process.HasExited) { & "$env:WINDIR/System32/taskkill.exe" /PID $process.Id /T /F | Out-Null }
             }
+            if ($testCertThumbprint) {
+              foreach ($store in @("Cert:\CurrentUser\My", "Cert:\CurrentUser\Root", "Cert:\CurrentUser\TrustedPublisher")) {
+                Remove-Item -LiteralPath (Join-Path $store $testCertThumbprint) -Force -ErrorAction SilentlyContinue
+              }
+            }
+            Remove-Item -LiteralPath $testCertFile -Force -ErrorAction SilentlyContinue
           }
 
 
