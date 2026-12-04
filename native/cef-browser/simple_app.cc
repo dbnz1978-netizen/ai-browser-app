@@ -488,9 +488,7 @@ class BrowserWindow final : public CefWindowDelegate,
         ApplyProfileFilter();
         return;
       case kProfileClearSearchButtonId:
-        if (profile_search_field_) {
-          profile_search_field_->SetText(L"");
-        }
+        ClearProfileSearchField();
         ApplyProfileFilter();
         return;
       case kProfileColorButtonId:
@@ -849,6 +847,26 @@ class BrowserWindow final : public CefWindowDelegate,
     }
   }
 
+  void ClearProfileSearchField() {
+    CEF_REQUIRE_UI_THREAD();
+    if (!profile_search_field_) {
+      return;
+    }
+
+    // Replace the selected range with empty text instead of relying only on
+    // SetText(L""). This also exercises the same user-editing path used by
+    // the native CEF textfield when the visible Reset button is pressed.
+    profile_search_field_->SelectAll(false);
+    profile_search_field_->InsertOrReplaceText(CefString(std::wstring()));
+    profile_search_field_->ClearSelection();
+
+    const std::wstring cleared_text =
+        profile_search_field_->GetText().ToWString();
+    WriteSmokeTrace(profile_root_,
+                    "profile-manager-search-clear-text-length-" +
+                        std::to_string(cleared_text.size()));
+  }
+
   int ApplyProfileFilter() {
     CEF_REQUIRE_UI_THREAD();
     const std::wstring query =
@@ -1053,7 +1071,15 @@ class BrowserWindow final : public CefWindowDelegate,
     }
     WriteSmokeTrace(profile_root_, "profile-manager-search-matched-3");
 
-    profile_search_field_->SetText(L"");
+    ClearProfileSearchField();
+    const std::wstring cleared_query =
+        TrimWhitespace(profile_search_field_->GetText().ToWString());
+    if (!cleared_query.empty()) {
+      profile_manager_smoke_failed_ = true;
+      WriteSmokeTrace(profile_root_,
+                      "profile-manager-search-clear-text-not-empty");
+      return;
+    }
     const int restored_count = ApplyProfileFilter();
     if (restored_count != static_cast<int>(tabs_.size())) {
       profile_manager_smoke_failed_ = true;
