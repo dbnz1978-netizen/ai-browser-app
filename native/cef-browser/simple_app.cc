@@ -663,6 +663,10 @@ class BrowserWindow final : public CefWindowDelegate,
           WriteSmokeTrace(profile_root_,
                           "profile-cookie-visit-request-rejected-" +
                               std::to_string(tab.id));
+        } else {
+          WriteSmokeTrace(profile_root_,
+                          "profile-cookie-visit-request-accepted-" +
+                              std::to_string(tab.id));
         }
       }
       return;
@@ -829,6 +833,24 @@ class BrowserWindow final : public CefWindowDelegate,
       marker << "Both independent CEF browser contexts were created.\n";
       marker.flush();
       smoke_marker_written_ = marker.good();
+
+      // CI persistence tests must close CEF normally so Chromium can complete
+      // its profile shutdown before the next process opens the same stores.
+      wchar_t exit_flag[8] = {};
+      const DWORD exit_length = GetEnvironmentVariableW(
+          L"AI_BROWSER_CEF_SMOKE_EXIT_ON_READY", exit_flag,
+          static_cast<DWORD>(sizeof(exit_flag) / sizeof(exit_flag[0])));
+      if (smoke_marker_written_ && exit_length == 1 &&
+          exit_flag[0] == L'1') {
+        if (window_) {
+          WriteSmokeTrace(profile_root_,
+                          "smoke-ready-window-close-requested");
+          window_->Close();
+        } else {
+          WriteSmokeTrace(profile_root_,
+                          "smoke-ready-window-not-available");
+        }
+      }
     }
   }
 
