@@ -693,16 +693,6 @@ void ProfileRequestContextHandler::OnRequestContextInitialized(
 SimpleApp::SimpleApp(std::wstring profile_root)
     : profile_root_(std::move(profile_root)) {}
 
-void SimpleApp::OnBeforeCommandLineProcessing(
-    const CefString& process_type,
-    CefRefPtr<CefCommandLine> command_line) {
-  if (process_type.empty() && command_line) {
-    // CEF 158 Alloy mode requires explicit Views opt-in for cefsimple-based
-    // applications. The browser UI itself remains an Alloy Views interface.
-    command_line->AppendSwitch("use-views");
-  }
-}
-
 void SimpleApp::OnContextInitialized() {
   CEF_REQUIRE_UI_THREAD();
   WriteSmokeTrace(profile_root_, "cef-context-initialized");
