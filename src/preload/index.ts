@@ -26,6 +26,9 @@ const browserApi: BrowserApi = {
   updateSession: (tabId: string, details: SessionDetails) =>
     ipcRenderer.invoke("browser:update-session", tabId, details),
 
+  respondToPermission: (requestId: string, granted: boolean) =>
+    ipcRenderer.invoke("browser:respond-permission", requestId, granted),
+
   onStateChanged: (callback: (snapshot: BrowserSnapshot) => void) => {
     const listener = (_event: IpcRendererEvent, snapshot: BrowserSnapshot) => {
       callback(snapshot);

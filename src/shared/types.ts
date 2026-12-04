@@ -19,10 +19,22 @@ export interface BrowserSession {
   color: string;
 }
 
+export type MediaPermissionType = "audio" | "video";
+
+export interface BrowserPermissionRequest {
+  id: string;
+  tabId: string;
+  sessionId: string;
+  sessionName: string;
+  origin: string;
+  mediaTypes: MediaPermissionType[];
+}
+
 export interface BrowserSnapshot {
   tabs: BrowserTab[];
   sessions: BrowserSession[];
   activeTabId: string;
+  permissionRequests: BrowserPermissionRequest[];
 }
 
 export interface SessionDetails {
@@ -42,6 +54,7 @@ export interface BrowserApi {
   goForward(tabId: string): Promise<void>;
   reload(tabId: string): Promise<void>;
   updateSession(tabId: string, details: SessionDetails): Promise<void>;
+  respondToPermission(requestId: string, granted: boolean): Promise<void>;
   onStateChanged(callback: (snapshot: BrowserSnapshot) => void): () => void;
 }
 

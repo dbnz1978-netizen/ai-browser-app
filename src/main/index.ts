@@ -20,7 +20,19 @@ import {
   MAX_TABS,
   SESSION_COLORS
 } from "../shared/types";
-import type { BrowserSession, BrowserSnapshot, BrowserTab, SessionDetails } from "../shared/types";
+import type {
+  BrowserPermissionRequest,
+  BrowserSession,
+  BrowserSnapshot,
+  BrowserTab,
+  MediaPermissionType,
+  SessionDetails
+} from "../shared/types";
+import {
+  isMediaPermissionType,
+  mediaPermissionDecisionKey,
+  normalizeMediaPermissionRequest
+} from "../shared/media-permissions";
 
 interface TabRecord extends BrowserTab {
   view?: WebContentsView;
@@ -63,6 +75,14 @@ let activeTabId = "";
 let tabs: TabRecord[] = [];
 let browserSessions: BrowserSession[] = [];
 let saveTimer: NodeJS.Timeout | null = null;
+
+interface PendingMediaPermission {
+  request: BrowserPermissionRequest;
+  callback: (permissionGranted: boolean) => void;
+}
+
+const pendingMediaPermissions = new Map<string, PendingMediaPermission>();
+const mediaPermissionDecisions = new Map<string, boolean>();
 
 function createTabRecord(
   sessionId: string = randomUUID(),
@@ -123,7 +143,7 @@ function getActiveTab(): TabRecord | undefined {
   return getTab(activeTabId);
 }
 
-function toSnapshot(): BrowserSnapshot {
+function toSavedSnapshot(): Omit<BrowserSnapshot, "permissionRequests"> {
   return {
     sessions: browserSessions.map((account) => ({ ...account })),
     tabs: tabs.map((tab) => ({
@@ -143,6 +163,16 @@ function toSnapshot(): BrowserSnapshot {
   };
 }
 
+function toSnapshot(): BrowserSnapshot {
+  return {
+    ...toSavedSnapshot(),
+    permissionRequests: Array.from(pendingMediaPermissions.values(), ({ request }) => ({
+      ...request,
+      mediaTypes: [...request.mediaTypes]
+    }))
+  };
+}
+
 function writeStateNow(): void {
   if (!stateFile || (tabs.length === 0 && browserSessions.length === 0)) {
     return;
@@ -155,7 +185,7 @@ function writeStateNow(): void {
 
   const document = {
     schema: BROWSER_STATE_SCHEMA,
-    ...toSnapshot()
+    ...toSavedSnapshot()
   };
   const temporaryFile = stateFile + ".tmp";
 
@@ -209,6 +239,81 @@ function publishState(): void {
   }
 }
 
+function cancelPendingMediaPermissionsForTab(tabId: string): void {
+  let changed = false;
+  for (const [requestId, pending] of pendingMediaPermissions) {
+    if (pending.request.tabId !== tabId) {
+      continue;
+    }
+
+    pendingMediaPermissions.delete(requestId);
+    try {
+      pending.callback(false);
+    } catch (error) {
+      console.warn("Could not reject a stale media permission request:", error);
+    }
+    changed = true;
+  }
+
+  if (changed) {
+    publishState();
+  }
+}
+
+function cancelAllPendingMediaPermissions(): void {
+  const pending = Array.from(pendingMediaPermissions.values());
+  pendingMediaPermissions.clear();
+  for (const item of pending) {
+    try {
+      item.callback(false);
+    } catch (error) {
+      console.warn("Could not reject a pending media permission during shutdown:", error);
+    }
+  }
+}
+
+function respondToPermission(requestId: string, granted: boolean): void {
+  const pending = pendingMediaPermissions.get(requestId);
+  if (!pending) {
+    return;
+  }
+
+  pendingMediaPermissions.delete(requestId);
+  const request = pending.request;
+  const tab = getTab(request.tabId);
+  const currentOrigin = tab?.view && !tab.view.webContents.isDestroyed()
+    ? (() => {
+        try {
+          const currentUrl = new URL(tab.view.webContents.getURL());
+          return currentUrl.protocol === "http:" || currentUrl.protocol === "https:"
+            ? currentUrl.origin
+            : null;
+        } catch {
+          return null;
+        }
+      })()
+    : null;
+
+  const canGrant = granted &&
+    Boolean(tab) &&
+    tab?.sessionId === request.sessionId &&
+    currentOrigin === request.origin;
+
+  for (const mediaType of request.mediaTypes) {
+    mediaPermissionDecisions.set(
+      mediaPermissionDecisionKey(request.sessionId, request.origin, mediaType),
+      canGrant
+    );
+  }
+
+  try {
+    pending.callback(canGrant);
+  } catch (error) {
+    console.warn("Could not resolve a media permission request:", error);
+  }
+  publishState();
+}
+
 function safePageNavigation(event: Electron.Event, url: string): void {
   if (url === "about:blank" || isAllowedPageUrl(url)) {
     return;
@@ -234,10 +339,105 @@ function createPageView(tab: TabRecord): WebContentsView {
   const partition = "persist:ai-browser-" + tab.sessionId;
   const browserSession = session.fromPartition(partition);
 
-  browserSession.setPermissionRequestHandler((_contents, _permission, callback) => {
-    callback(false);
+  browserSession.setPermissionRequestHandler((requestingContents, permission, callback, details) => {
+    if (permission !== "media" || !requestingContents || !details) {
+      callback(false);
+      return;
+    }
+
+    const mediaDetails = details as {
+      securityOrigin?: string;
+      requestingUrl?: string;
+      isMainFrame?: boolean;
+      mediaTypes?: string[];
+    };
+    const normalized = normalizeMediaPermissionRequest(
+      mediaDetails.securityOrigin,
+      mediaDetails.requestingUrl,
+      mediaDetails.isMainFrame,
+      mediaDetails.mediaTypes
+    );
+    const requestingTab = tabs.find((candidate) =>
+      candidate.view &&
+      !candidate.view.webContents.isDestroyed() &&
+      candidate.view.webContents.id === requestingContents.id
+    );
+
+    if (!normalized || !requestingTab) {
+      callback(false);
+      return;
+    }
+
+    const decisions = normalized.mediaTypes.map((mediaType) =>
+      mediaPermissionDecisions.get(
+        mediaPermissionDecisionKey(requestingTab.sessionId, normalized.origin, mediaType)
+      )
+    );
+    if (decisions.every((decision) => decision === true)) {
+      callback(true);
+      return;
+    }
+    if (decisions.some((decision) => decision === false)) {
+      callback(false);
+      return;
+    }
+
+    const account = getSession(requestingTab.sessionId);
+    if (!account) {
+      callback(false);
+      return;
+    }
+
+    const request: BrowserPermissionRequest = {
+      id: randomUUID(),
+      tabId: requestingTab.id,
+      sessionId: account.id,
+      sessionName: account.name,
+      origin: normalized.origin,
+      mediaTypes: normalized.mediaTypes
+    };
+    pendingMediaPermissions.set(request.id, { request, callback });
+    publishState();
   });
-  browserSession.setPermissionCheckHandler(() => false);
+
+  browserSession.setPermissionCheckHandler((requestingContents, permission, _requestingOrigin, details) => {
+    if (permission !== "media" || !requestingContents || !details) {
+      return false;
+    }
+
+    const mediaDetails = details as {
+      securityOrigin?: string;
+      requestingUrl?: string;
+      isMainFrame?: boolean;
+      mediaType?: string;
+    };
+    if (!isMediaPermissionType(mediaDetails.mediaType)) {
+      return false;
+    }
+
+    const normalized = normalizeMediaPermissionRequest(
+      mediaDetails.securityOrigin,
+      mediaDetails.requestingUrl,
+      mediaDetails.isMainFrame,
+      [mediaDetails.mediaType]
+    );
+    if (!normalized) {
+      return false;
+    }
+
+    const requestingTab = tabs.find((candidate) =>
+      candidate.view &&
+      !candidate.view.webContents.isDestroyed() &&
+      candidate.view.webContents.id === requestingContents.id
+    );
+    if (!requestingTab) {
+      return false;
+    }
+
+    return mediaPermissionDecisions.get(
+      mediaPermissionDecisionKey(requestingTab.sessionId, normalized.origin, mediaDetails.mediaType)
+    ) === true;
+  });
 
   const view = new WebContentsView({
     webPreferences: {
@@ -316,6 +516,12 @@ function createPageView(tab: TabRecord): WebContentsView {
     }
 
     return { action: "deny" };
+  });
+
+  contents.on("did-start-navigation", (_event, _navigationUrl, _isInPlace, isMainFrame) => {
+    if (isMainFrame) {
+      cancelPendingMediaPermissionsForTab(tab.id);
+    }
   });
 
   contents.on("will-navigate", safePageNavigation);
@@ -489,6 +695,7 @@ function activateTab(tabId: string): void {
 }
 
 function destroyTabView(tab: TabRecord): void {
+  cancelPendingMediaPermissionsForTab(tab.id);
   if (!tab.view) {
     return;
   }
@@ -573,6 +780,7 @@ function navigateTab(tabId: string, input: string): void {
     return;
   }
 
+  cancelPendingMediaPermissionsForTab(tabId);
   const url = normalizeNavigationInput(input);
   tab.url = url;
   tab.title = new URL(url).hostname;
@@ -738,9 +946,21 @@ function registerIpcHandlers(): void {
       updateSession(tabId, details);
     }
   });
+
+  ipcMain.handle("browser:respond-permission", (
+    event,
+    requestId: string,
+    granted: boolean
+  ) => {
+    assertTrustedUi(event);
+    if (typeof requestId === "string" && typeof granted === "boolean") {
+      respondToPermission(requestId, granted);
+    }
+  });
 }
 
 function disposeAllViews(): void {
+  cancelAllPendingMediaPermissions();
   for (const tab of tabs) {
     if (tab.view && !tab.view.webContents.isDestroyed()) {
       tab.view.webContents.close();

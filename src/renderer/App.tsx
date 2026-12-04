@@ -6,7 +6,8 @@ import { MAX_TABS, SESSION_COLORS } from "../shared/types";
 const EMPTY_STATE: BrowserSnapshot = {
   tabs: [],
   sessions: [],
-  activeTabId: ""
+  activeTabId: "",
+  permissionRequests: []
 };
 
 function App() {
@@ -340,6 +341,50 @@ function App() {
           </button>
         </div>
       </header>
+
+      {snapshot.permissionRequests.length > 0 ? (
+        <div className="permission-prompts" role="region" aria-label="Запросы доступа сайтов" aria-live="polite">
+          {snapshot.permissionRequests.map((request) => (
+            <section className="permission-prompt" key={request.id}>
+              <div className="permission-prompt-copy">
+                <strong>Сайт запрашивает доступ к устройствам</strong>
+                <span className="permission-origin">{request.origin}</span>
+                <span>
+                  {request.mediaTypes.map((type) => type === "audio" ? "микрофон" : "камеру").join(" и ")}
+                  {" · "}
+                  аккаунт: {request.sessionName}
+                </span>
+                <small>Разрешение действует только для этого сайта и аккаунта до закрытия AI Browser.</small>
+              </div>
+              <div className="permission-prompt-actions">
+                <button
+                  className="permission-deny"
+                  type="button"
+                  onClick={() => void runOperation(() => window.browser.respondToPermission(request.id, false))}
+                >
+                  Запретить
+                </button>
+                <button
+                  className="permission-allow"
+                  type="button"
+                  onClick={() => void runOperation(() => window.browser.respondToPermission(request.id, true))}
+                >
+                  Разрешить
+                </button>
+              </div>
+              {request.tabId !== activeTab?.id ? (
+                <button
+                  className="permission-show-tab"
+                  type="button"
+                  onClick={() => void runOperation(() => window.browser.selectTab(request.tabId))}
+                >
+                  Показать вкладку
+                </button>
+              ) : null}
+            </section>
+          ))}
+        </div>
+      ) : null}
 
       {!activeTab?.url ? (
         <main className="welcome-screen">
