@@ -13,11 +13,11 @@ permissions:
 
 jobs:
   certificate-store:
-    name: Diagnose Windows code-signing trust store
+    name: Diagnose Windows machine code-signing trust store
     runs-on: windows-2022
     timeout-minutes: 5
     steps:
-      - name: Create temporary code-signing certificate and test bounded trust-store methods
+      - name: Test machine-level certificate trust with bounded operations
         shell: pwsh
         timeout-minutes: 3
         run: |
@@ -26,7 +26,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $work | Out-Null
 
           $cert = New-SelfSignedCertificate `
-            -Subject "CN=AI Browser CI certificate trust probe" `
+            -Subject "CN=AI Browser CI machine trust probe" `
             -Type CodeSigning `
             -CertStoreLocation "Cert:\CurrentUser\My" `
             -HashAlgorithm SHA256 `
@@ -40,25 +40,22 @@ jobs:
           Export-Certificate -Cert $cert -FilePath $cerPath -Force | Out-Null
           Write-Host "[CERT-PROBE] Created CodeSigning certificate: $thumb"
 
-          $rootPath = "Cert:\CurrentUser\Root"
-          $existing = @(Get-ChildItem -Path $rootPath -ErrorAction Stop | Where-Object Thumbprint -eq $thumb)
-          if ($existing.Count -gt 0) {
-            Write-Host "[CERT-PROBE] Certificate is already present in CurrentUser Root."
-          } else {
+          $rootPath = "Cert:\LocalMachine\Root"
+          $rootCopy = @(Get-ChildItem -Path $rootPath -ErrorAction Stop | Where-Object Thumbprint -eq $thumb)
+          if ($rootCopy.Count -eq 0) {
             $stdout = Join-Path $work "certutil.stdout.txt"
             $stderr = Join-Path $work "certutil.stderr.txt"
             $certutil = Join-Path $env:WINDIR "System32\certutil.exe"
-            Write-Host "[CERT-PROBE] Testing certutil with a strict 15-second process limit."
+            Write-Host "[CERT-PROBE] Testing elevated LocalMachine Root insertion with a strict 15-second process limit."
             $process = Start-Process -FilePath $certutil `
-              -ArgumentList @("-user", "-addstore", "-f", "Root", "`"$cerPath`"") `
+              -ArgumentList @("-addstore", "-f", "Root", "`"$cerPath`"") `
               -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
-            $certutilFinished = $process.WaitForExit(15000)
-            if (-not $certutilFinished) {
-              Write-Host "[CERT-PROBE] certutil did not exit within 15 seconds; stopping only the probe process."
+            if (-not $process.WaitForExit(15000)) {
+              Write-Host "[CERT-PROBE] Machine-store certutil did not exit within 15 seconds; stopping the probe process."
               & "$env:WINDIR\System32\taskkill.exe" /PID $process.Id /T /F | Out-Null
               $process.WaitForExit(5000) | Out-Null
             } else {
-              Write-Host "[CERT-PROBE] certutil exit code: $($process.ExitCode)"
+              Write-Host "[CERT-PROBE] Machine-store certutil exit code: $($process.ExitCode)"
             }
             if (Test-Path $stdout) { Get-Content $stdout | ForEach-Object { Write-Host "[CERTUTIL-OUT] $_" } }
             if (Test-Path $stderr) { Get-Content $stderr | ForEach-Object { Write-Host "[CERTUTIL-ERR] $_" } }
@@ -66,15 +63,15 @@ jobs:
 
           $rootCopy = @(Get-ChildItem -Path $rootPath -ErrorAction Stop | Where-Object Thumbprint -eq $thumb)
           if ($rootCopy.Count -eq 0) {
-            Write-Host "[CERT-PROBE] certutil did not leave the certificate in Root. Testing .NET X509Store.Add with a 15-second process limit."
-            $helperPath = Join-Path $work "add-root-certificate.ps1"
+            Write-Host "[CERT-PROBE] certutil did not install the machine root. Testing .NET LocalMachine X509Store.Add with a 15-second process limit."
+            $helperPath = Join-Path $work "add-machine-root.ps1"
             @'
           param([Parameter(Mandatory=$true)][string]$CertificatePath)
           $ErrorActionPreference = "Stop"
           $certificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($CertificatePath)
           $store = [System.Security.Cryptography.X509Certificates.X509Store]::new(
             [System.Security.Cryptography.X509Certificates.StoreName]::Root,
-            [System.Security.Cryptography.X509Certificates.StoreLocation]::CurrentUser)
+            [System.Security.Cryptography.X509Certificates.StoreLocation]::LocalMachine)
           try {
             $store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
             $store.Add($certificate)
@@ -90,11 +87,11 @@ jobs:
               -ArgumentList @("-NoLogo", "-NoProfile", "-NonInteractive", "-File", "`"$helperPath`"", "-CertificatePath", "`"$cerPath`"") `
               -PassThru -RedirectStandardOutput $addOut -RedirectStandardError $addErr
             if (-not $addProcess.WaitForExit(15000)) {
-              Write-Host "[CERT-PROBE] .NET X509Store.Add did not exit within 15 seconds."
+              Write-Host "[CERT-PROBE] .NET LocalMachine X509Store.Add did not exit within 15 seconds."
               & "$env:WINDIR\System32\taskkill.exe" /PID $addProcess.Id /T /F | Out-Null
               $addProcess.WaitForExit(5000) | Out-Null
             } else {
-              Write-Host "[CERT-PROBE] .NET X509Store.Add exit code: $($addProcess.ExitCode)"
+              Write-Host "[CERT-PROBE] .NET LocalMachine X509Store.Add exit code: $($addProcess.ExitCode)"
             }
             if (Test-Path $addOut) { Get-Content $addOut | ForEach-Object { Write-Host "[DOTNET-OUT] $_" } }
             if (Test-Path $addErr) { Get-Content $addErr | ForEach-Object { Write-Host "[DOTNET-ERR] $_" } }
@@ -102,20 +99,19 @@ jobs:
 
           $rootCopy = @(Get-ChildItem -Path $rootPath -ErrorAction Stop | Where-Object Thumbprint -eq $thumb)
           if ($rootCopy.Count -eq 0) {
-            throw "Neither bounded trust-store method installed the temporary certificate."
+            throw "Neither bounded method installed the certificate in LocalMachine Root."
           }
-          Write-Host "[CERT-PROBE] Certificate is present in CurrentUser Root."
+          Write-Host "[CERT-PROBE] Certificate is present in LocalMachine Root."
 
           $chain = [System.Security.Cryptography.X509Certificates.X509Chain]::new()
           $chain.ChainPolicy.RevocationMode = [System.Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck
           $chain.ChainPolicy.ApplicationPolicy.Add(
             [System.Security.Cryptography.Oid]::new("1.3.6.1.5.5.7.3.3")) | Out-Null
-          $chainValid = $chain.Build($cert)
-          if (-not $chainValid) {
+          if (-not $chain.Build($cert)) {
             $status = @($chain.ChainStatus | ForEach-Object { "$($_.Status): $($_.StatusInformation.Trim())" }) -join "; "
             throw "Windows code-signing chain validation failed: $status"
           }
-          Write-Host "[CERT-PROBE] Windows X509Chain accepts the code-signing certificate."
+          Write-Host "[CERT-PROBE] Windows X509Chain accepts the machine-trusted code-signing certificate."
 
           $signedScript = Join-Path $work "signature-probe.ps1"
           Set-Content -LiteralPath $signedScript -Value 'Write-Output "signature probe"' -Encoding UTF8
@@ -127,6 +123,6 @@ jobs:
             throw "Authenticode verification did not return Valid: $($verified.StatusMessage)"
           }
 
-          Remove-Item -LiteralPath "Cert:\CurrentUser\Root\$thumb" -Force -ErrorAction SilentlyContinue
+          Remove-Item -LiteralPath "Cert:\LocalMachine\Root\$thumb" -Force -ErrorAction SilentlyContinue
           Remove-Item -LiteralPath "Cert:\CurrentUser\My\$thumb" -Force -ErrorAction SilentlyContinue
-          Write-Host "[CERT-PROBE] SUCCESS: trust-store insertion and Authenticode validation both completed."
+          Write-Host "[CERT-PROBE] SUCCESS: machine trust-store insertion and Authenticode validation both completed."
