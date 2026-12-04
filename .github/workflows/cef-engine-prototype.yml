@@ -188,9 +188,29 @@ jobs:
           Import-Certificate -FilePath $certificatePath -CertStoreLocation 'Cert:\CurrentUser\TrustedPublisher' | Out-Null
           Write-Host "[SIGN] TrustedPublisher import completed."
 
-          Write-Host "[SIGN] Importing certificate into Root..."
-          Import-Certificate -FilePath $certificatePath -CertStoreLocation 'Cert:\CurrentUser\Root' | Out-Null
-          Write-Host "[SIGN] Root import completed."
+          # Import-Certificate hangs on the CurrentUser\\Root store on the hosted
+          # Windows runner. Use certutil directly with a hard process timeout.
+          Write-Host "[SIGN] Importing certificate into Root with certutil..."
+          $certutil = Join-Path $env:WINDIR "System32/certutil.exe"
+          $certutilStdout = Join-Path $env:TEMP "ai-browser-certutil-root.stdout.log"
+          $certutilStderr = Join-Path $env:TEMP "ai-browser-certutil-root.stderr.log"
+          $certutilArguments = '-user -f -addstore Root "' + $certificatePath + '"'
+          $rootImport = Start-Process -FilePath $certutil -ArgumentList $certutilArguments -NoNewWindow -PassThru -RedirectStandardOutput $certutilStdout -RedirectStandardError $certutilStderr
+          if (-not $rootImport.WaitForExit(120000)) {
+            Stop-Process -Id $rootImport.Id -Force -ErrorAction SilentlyContinue
+            throw "certutil Root certificate import exceeded 120 seconds."
+          }
+          $rootImport.Refresh()
+          if (Test-Path -LiteralPath $certutilStdout) {
+            Get-Content -LiteralPath $certutilStdout | ForEach-Object { Write-Host "[CERTUTIL] $_" }
+          }
+          if (Test-Path -LiteralPath $certutilStderr) {
+            Get-Content -LiteralPath $certutilStderr | ForEach-Object { Write-Host "[CERTUTIL-ERR] $_" }
+          }
+          if ($rootImport.ExitCode -ne 0) {
+            throw "certutil Root certificate import failed with exit code $($rootImport.ExitCode)."
+          }
+          Write-Host "[SIGN] Root import completed with certutil."
 
           foreach ($name in $binaryNames) {
             $path = Join-Path $output $name
