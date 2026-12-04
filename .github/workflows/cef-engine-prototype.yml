@@ -77,7 +77,8 @@ jobs:
           $appSource = Get-Content -LiteralPath (Join-Path $target "simple_app.cc") -Raw
           if ($entrypoint -notmatch "AppendBootstrapTrace" -or
               $appSource -notmatch "profile-request-contexts-isolated" -or
-              $appSource -notmatch 'include/views/cef_box_layout\.h') {
+              $appSource -notmatch 'include/views/cef_box_layout\.h' -or
+              $appSource -notmatch 'include/views/cef_fill_layout\.h') {
             throw "The CEF target source tree does not contain the AI Browser entrypoint, profile code, and CEF Views layout include."
           }
           Write-Host "[CEF-SOURCE] AI Browser CEF source replacement verified at $target"
