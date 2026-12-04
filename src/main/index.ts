@@ -12,7 +12,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { normalizeNavigationInput, isAllowedPageUrl } from "../shared/navigation";
+import { normalizeNavigationInput, isAllowedPageUrl, isAllowedPopupUrl } from "../shared/navigation";
 import { parseBrowserState } from "../shared/state";
 import {
   BROWSER_STATE_SCHEMA,
@@ -253,26 +253,73 @@ function createPageView(tab: TabRecord): WebContentsView {
   tab.view = view;
 
   const contents = view.webContents;
-  contents.setWindowOpenHandler(({ url }) => {
-    if (url === "about:blank") {
-      openTabInSession(tab.sessionId, "");
-    } else if (isAllowedPageUrl(url)) {
-      openTabInSession(tab.sessionId, url);
-    } else {
-      try {
-        const parsed = new URL(url);
-        if (parsed.protocol === "mailto:" || parsed.protocol === "tel:") {
-          void shell.openExternal(url);
-        }
-      } catch {
-        // Unsupported popup schemes are ignored.
+  contents.setWindowOpenHandler((details) => {
+    const popupUrl = details.url;
+
+    if (isAllowedPopupUrl(popupUrl)) {
+      if (tabs.length >= MAX_TABS) {
+        tab.errorMessage = "Достигнут предел открытых вкладок (" + MAX_TABS + "). Закройте одну из вкладок, чтобы открыть всплывающее окно.";
+        publishState();
+        return { action: "deny" };
       }
+
+      if (!getSession(tab.sessionId)) {
+        tab.errorMessage = "Не найдена сессия для всплывающего окна.";
+        publishState();
+        return { action: "deny" };
+      }
+
+      return {
+        action: "allow",
+        // Returning a WebContents created by createWindow preserves the
+        // native window.opener relationship while rendering the popup as a
+        // normal tab in the same persistent account session.
+        createWindow: () => {
+          const account = getSession(tab.sessionId);
+          if (!account) {
+            throw new Error("Сохранённая сессия для popup больше не существует.");
+          }
+
+          const popupTab = createTabRecord(
+            account.id,
+            account.name,
+            popupUrl === "about:blank" ? "" : popupUrl,
+            account.description,
+            account.color
+          );
+          const popupView = createPageView(popupTab);
+
+          // Electron navigates the returned WebContents to the requested URL.
+          // Mark it as already scheduled to avoid a second loadURL call.
+          popupTab.hasLoadedUrl = true;
+          tabs.push(popupTab);
+
+          if (details.disposition !== "background-tab") {
+            activateTab(popupTab.id);
+          } else {
+            scheduleStateSave();
+            publishState();
+          }
+
+          return popupView.webContents;
+        }
+      };
+    }
+
+    try {
+      const parsed = new URL(popupUrl);
+      if (parsed.protocol === "mailto:" || parsed.protocol === "tel:") {
+        void shell.openExternal(popupUrl);
+      }
+    } catch {
+      // Unsupported popup schemes are ignored.
     }
 
     return { action: "deny" };
   });
 
   contents.on("will-navigate", safePageNavigation);
+  contents.on("will-redirect", safePageNavigation);
 
   contents.on("did-start-loading", () => {
     tab.isLoading = true;
@@ -415,20 +462,22 @@ function activateTab(tabId: string): void {
   detachActivePageView();
   activeTabId = next.id;
 
-  if (next.url) {
+  if (next.url || next.view) {
     const view = createPageView(next);
     mainWindow?.contentView.addChildView(view);
     activeAttachedTabId = next.id;
     layoutViews();
 
-    if (!next.hasLoadedUrl || next.isCrashed) {
-      if (next.isCrashed) {
-        destroyTabView(next);
-        const replacement = createPageView(next);
-        mainWindow?.contentView.addChildView(replacement);
-        activeAttachedTabId = next.id;
-        layoutViews();
+    if (next.isCrashed) {
+      destroyTabView(next);
+      const replacement = createPageView(next);
+      mainWindow?.contentView.addChildView(replacement);
+      activeAttachedTabId = next.id;
+      layoutViews();
+      if (next.url) {
+        loadTabUrl(next);
       }
+    } else if (next.url && !next.hasLoadedUrl) {
       loadTabUrl(next);
     }
   } else {

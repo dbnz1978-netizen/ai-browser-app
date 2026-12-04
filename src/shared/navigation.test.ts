@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isAllowedPageUrl, normalizeNavigationInput } from "./navigation";
+import { isAllowedPageUrl, isAllowedPopupUrl, normalizeNavigationInput } from "./navigation";
 
 describe("normalizeNavigationInput", () => {
   it("adds HTTPS to a normal domain", () => {
@@ -32,5 +32,20 @@ describe("isAllowedPageUrl", () => {
     expect(isAllowedPageUrl("http://localhost")).toBe(true);
     expect(isAllowedPageUrl("file:///C:/test.html")).toBe(false);
     expect(isAllowedPageUrl("javascript:alert(1)")).toBe(false);
+  });
+});
+
+describe("isAllowedPopupUrl", () => {
+  it("allows blank popups and ordinary HTTP(S) destinations", () => {
+    expect(isAllowedPopupUrl("about:blank")).toBe(true);
+    expect(isAllowedPopupUrl("https://accounts.example.com/oauth")).toBe(true);
+    expect(isAllowedPopupUrl("http://localhost:3000/callback")).toBe(true);
+  });
+
+  it("blocks local files, script URLs and browser-internal schemes", () => {
+    expect(isAllowedPopupUrl("file:///C:/Windows/win.ini")).toBe(false);
+    expect(isAllowedPopupUrl("javascript:alert(1)")).toBe(false);
+    expect(isAllowedPopupUrl("data:text/html,hello")).toBe(false);
+    expect(isAllowedPopupUrl("chrome://settings")).toBe(false);
   });
 });

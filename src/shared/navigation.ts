@@ -48,3 +48,7 @@ export function isAllowedPageUrl(value: string): boolean {
     return false;
   }
 }
+
+export function isAllowedPopupUrl(value: string): boolean {
+  return value === "about:blank" || isAllowedPageUrl(value);
+}
