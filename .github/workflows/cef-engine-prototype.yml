@@ -82,7 +82,9 @@ jobs:
               $appSource -notmatch "profile-request-contexts-isolated" -or
               $appSource -notmatch 'include/views/cef_box_layout\.h' -or
               $appSource -notmatch 'include/views/cef_fill_layout\.h' -or
-              $appSource -notmatch 'include/cef_request_context_handler\.h') {
+              $appSource -notmatch 'include/cef_request_context_handler\.h' -or
+              $appSource -notmatch 'CefString\(&cookie\.name\)' -or
+              $appSource -notmatch 'CefString\(&cookie\.value\)') {
             throw "The CEF target source tree does not contain the AI Browser entrypoint, profile code, and CEF Views layout include."
           }
           Write-Host "[CEF-SOURCE] AI Browser CEF source replacement verified at $target"
