@@ -158,6 +158,24 @@ class BrowserWindow final : public CefWindowDelegate,
     CreateProfileTab(1, L"Аккаунт 1");
     CreateProfileTab(2, L"Аккаунт 2");
 
+    profile_contexts_isolated_ = false;
+    if (tabs_.size() == 2) {
+      const auto first_context = tabs_[0].request_context;
+      const auto second_context = tabs_[1].request_context;
+      profile_contexts_isolated_ =
+          first_context && second_context &&
+          !first_context->IsSame(second_context) &&
+          !first_context->IsSharingWith(second_context);
+    }
+    WriteSmokeTrace(profile_root_,
+                    profile_contexts_isolated_
+                        ? "profile-request-contexts-isolated"
+                        : "profile-request-contexts-not-isolated");
+    if (!profile_contexts_isolated_) {
+      OutputDebugStringW(
+          L"AI Browser: CEF account contexts are not independently isolated.\\n");
+    }
+
     for (auto& tab : tabs_) {
       tabs_bar_->AddChildView(tab.tab_button);
       content_panel_->AddChildView(tab.browser_view);
@@ -388,11 +406,23 @@ class BrowserWindow final : public CefWindowDelegate,
     tab.id = id;
     tab.request_context =
         CefRequestContext::CreateContext(context_settings, nullptr);
+    if (!tab.request_context) {
+      WriteSmokeTrace(profile_root_,
+                      "profile-request-context-create-failed-" +
+                          std::to_string(id));
+      return;
+    }
 
     CefBrowserSettings browser_settings;
     const CefString initial_url = L"about:blank";
     tab.browser_view = CefBrowserView::CreateBrowserView(
         this, initial_url, browser_settings, nullptr, tab.request_context, this);
+    if (!tab.browser_view) {
+      WriteSmokeTrace(profile_root_,
+                      "profile-browser-view-create-failed-" +
+                          std::to_string(id));
+      return;
+    }
 
     tab.tab_button = CreateButton(name, id == 1 ? kAccountOneId : kAccountTwoId);
     tabs_.push_back(std::move(tab));
@@ -411,7 +441,8 @@ class BrowserWindow final : public CefWindowDelegate,
       return;
     }
 
-    if (created_browser_count_ < tabs_.size()) {
+    if (!profile_contexts_isolated_ || tabs_.size() != 2 ||
+        created_browser_count_ < tabs_.size()) {
       return;
     }
 
@@ -539,6 +570,7 @@ class BrowserWindow final : public CefWindowDelegate,
   const std::wstring profile_root_;
   int active_tab_index_ = 0;
   size_t created_browser_count_ = 0;
+  bool profile_contexts_isolated_ = false;
   bool smoke_marker_written_ = false;
   CefRefPtr<CefWindow> window_;
   CefRefPtr<CefPanel> root_panel_;
