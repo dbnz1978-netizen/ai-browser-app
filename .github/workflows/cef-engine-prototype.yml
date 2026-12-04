@@ -845,12 +845,31 @@ jobs:
               Write-Host "[CEF-SANDBOX] Signed $(Split-Path $binary -Leaf): $($signed.Status)"
             }
 
+            # The pinned official CEF 158.0.6 binary distribution contains an
+            # unsigned libcef.dll (verified separately with PowerShell and
+            # SignTool). Sign it only in that case. A valid third-party
+            # signature must be preserved; all other signature states fail.
+            $signatureLibcef = Get-AuthenticodeSignature -LiteralPath $libcef
+            $libcefSigningAction = "preserved existing valid signature"
+            Write-Host "[CEF-SANDBOX] libcef.dll initial Authenticode status=$($signatureLibcef.Status)"
+            if ($signatureLibcef.Status -eq "NotSigned") {
+              Write-Host "[CEF-SANDBOX] libcef.dll is unsigned; signing it with the temporary CI identity as required for sandbox library loading."
+              $signedLibcef = Set-AuthenticodeSignature -LiteralPath $libcef -Certificate $testCertificate -HashAlgorithm SHA256
+              if ($signedLibcef.Status -ne "Valid") {
+                throw "CI Authenticode signing failed for unsigned libcef.dll: $($signedLibcef.Status)"
+              }
+              $libcefSigningAction = "signed previously unsigned binary with CI identity"
+              $signatureLibcef = Get-AuthenticodeSignature -LiteralPath $libcef
+            } elseif ($signatureLibcef.Status -ne "Valid") {
+              throw "Upstream libcef.dll has an invalid signature state ($($signatureLibcef.Status)): $($signatureLibcef.StatusMessage)"
+            }
+
             $signatureExe = Get-AuthenticodeSignature -LiteralPath $exe
             $signatureElf = Get-AuthenticodeSignature -LiteralPath $chromeElf
             $signatureDll = Get-AuthenticodeSignature -LiteralPath $dll
-            $signatureLibcef = Get-AuthenticodeSignature -LiteralPath $libcef
             foreach ($signature in @($signatureExe, $signatureElf, $signatureDll)) {
               if ($signature.Status -ne "Valid" -or
+                  -not $signature.SignerCertificate -or
                   $signature.SignerCertificate.Thumbprint -ne $testCertThumbprint) {
                 throw "A signed AI Browser bootstrap binary does not have the expected valid CI signature."
               }
@@ -860,10 +879,10 @@ jobs:
               throw "Bootstrap, chrome_elf.dll and AI Browser client DLL do not share one signing identity."
             }
             if ($signatureLibcef.Status -ne "Valid" -or -not $signatureLibcef.SignerCertificate) {
-              throw "The original upstream libcef.dll Authenticode signature is not valid."
+              throw "libcef.dll signature did not validate after applying the approved signing policy: $($signatureLibcef.Status)"
             }
             Write-Host "[CEF-SANDBOX] bootstrap, chrome_elf.dll and client DLL: Authenticode=Valid; shared CI signer=$testCertThumbprint"
-            Write-Host "[CEF-SANDBOX] libcef.dll: original Authenticode signature preserved and valid."
+            Write-Host "[CEF-SANDBOX] libcef.dll: Authenticode=Valid; signer=$($signatureLibcef.SignerCertificate.Thumbprint); action=$libcefSigningAction"
 
             Write-Host "[CEF-SANDBOX] Starting official CEF bootstrap with the AI Browser client DLL."
             $process = Start-Process -FilePath $exe -WorkingDirectory $output -PassThru
