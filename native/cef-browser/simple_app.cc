@@ -265,11 +265,7 @@ class BrowserWindow final : public CefWindowDelegate,
     root_panel_->AddChildView(content_panel_);
     root_layout->SetFlexForView(content_panel_, 1);
 
-    profile_search_field_ = CefTextfield::CreateTextfield(this);
-    profile_search_field_->SetID(kProfileSearchFieldId);
-    profile_search_field_->SetFocusable(true);
-    profile_search_field_->SetPlaceholderText(
-        L"Поиск аккаунта по названию или описанию");
+    profile_search_field_ = CreateProfileSearchField();
     profile_find_button_ = CreateButton(L"Найти", kProfileFindButtonId);
     profile_clear_search_button_ =
         CreateButton(L"Сбросить", kProfileClearSearchButtonId);
@@ -848,42 +844,48 @@ class BrowserWindow final : public CefWindowDelegate,
     }
   }
 
+  CefRefPtr<CefTextfield> CreateProfileSearchField() {
+    auto field = CefTextfield::CreateTextfield(this);
+    if (!field) {
+      return nullptr;
+    }
+    field->SetID(kProfileSearchFieldId);
+    field->SetFocusable(true);
+    field->SetPlaceholderText(
+        L"Поиск аккаунта по названию или описанию");
+    return field;
+  }
+
   void ClearProfileSearchField() {
     CEF_REQUIRE_UI_THREAD();
-    if (!profile_search_field_) {
+    if (!profile_search_panel_ || !profile_search_field_) {
       return;
     }
 
-    // Filtering may activate a browser view and move focus away from the
-    // search field. Restore focus before clearing so the visible control and
-    // its search query are reset together.
-    if (!profile_search_field_->IsFocusable()) {
-      profile_search_field_->SetFocusable(true);
+    // CEF 158 kept the previous contents after SetText(empty) in the smoke
+    // scenario even after focus and selection were restored. Recreate this
+    // lightweight control instead of relying on the broken clear path.
+    profile_search_panel_->RemoveChildView(profile_search_field_);
+    profile_search_field_ = CreateProfileSearchField();
+    if (!profile_search_field_) {
+      WriteSmokeTrace(profile_root_,
+                      "profile-manager-search-field-recreate-failed");
+      return;
     }
+
+    profile_search_panel_->AddChildViewAt(profile_search_field_, 0);
+    const auto search_layout =
+        profile_search_panel_->GetLayout()->AsBoxLayout();
+    if (search_layout) {
+      search_layout->SetFlexForView(profile_search_field_, 1);
+    }
+    profile_search_panel_->Layout();
     profile_search_field_->RequestFocus();
-    profile_search_field_->SetText(CefString(std::wstring()));
-    profile_search_field_->ClearSelection();
 
-    std::wstring cleared_text =
-        profile_search_field_->GetText().ToWString();
-    if (!cleared_text.empty()) {
-      // CEF Views can defer focus changes while the containing window is not
-      // active. Use the textfield selection/edit path as a guarded fallback.
-      profile_search_field_->SelectAll(false);
-      if (profile_search_field_->HasSelection()) {
-        profile_search_field_->InsertOrReplaceText(CefString(std::wstring()));
-        profile_search_field_->ClearSelection();
-      }
-      cleared_text = profile_search_field_->GetText().ToWString();
-    }
-
+    const bool cleared = profile_search_field_->GetText().empty();
     WriteSmokeTrace(profile_root_,
-                    "profile-manager-search-clear-text-length-" +
-                        std::to_string(cleared_text.size()));
-    WriteSmokeTrace(profile_root_,
-                    profile_search_field_->HasFocus()
-                        ? "profile-manager-search-field-focused"
-                        : "profile-manager-search-field-not-focused");
+                    cleared ? "profile-manager-search-field-recreated-empty"
+                            : "profile-manager-search-field-recreate-not-empty");
   }
 
   int ApplyProfileFilter() {
@@ -1091,9 +1093,8 @@ class BrowserWindow final : public CefWindowDelegate,
     WriteSmokeTrace(profile_root_, "profile-manager-search-matched-3");
 
     ClearProfileSearchField();
-    const std::wstring cleared_query =
-        TrimWhitespace(profile_search_field_->GetText().ToWString());
-    if (!cleared_query.empty()) {
+    if (!profile_search_field_ ||
+        !profile_search_field_->GetText().empty()) {
       profile_manager_smoke_failed_ = true;
       WriteSmokeTrace(profile_root_,
                       "profile-manager-search-clear-text-not-empty");
