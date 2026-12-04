@@ -911,6 +911,9 @@ class BrowserWindow final : public CefWindowDelegate,
                               nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
                               nullptr);
     if (file == INVALID_HANDLE_VALUE) {
+      WriteSmokeTrace(profile_root_,
+                      "profile-metadata-temp-create-failed-" +
+                          std::to_string(GetLastError()));
       return false;
     }
 
@@ -920,34 +923,81 @@ class BrowserWindow final : public CefWindowDelegate,
         WriteFile(file, data.data(), bytes_to_write, &bytes_written, nullptr) &&
         bytes_written == bytes_to_write;
     const bool flushed = wrote_all && FlushFileBuffers(file);
+    const DWORD write_error = flushed ? ERROR_SUCCESS : GetLastError();
     CloseHandle(file);
     if (!flushed) {
       DeleteFileW(temporary_path.c_str());
+      WriteSmokeTrace(profile_root_,
+                      "profile-metadata-temp-flush-failed-" +
+                          std::to_string(write_error));
       return false;
     }
 
     const bool destination_exists =
         GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
     BOOL committed = FALSE;
+
     if (destination_exists && profile_metadata_recovered_from_backup_) {
+      // Preserve the known-good backup while replacing a damaged main file.
       committed = MoveFileExW(
           temporary_path.c_str(), path.c_str(),
           MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
     } else if (destination_exists) {
-      DeleteFileW(backup_path.c_str());
-      committed = ReplaceFileW(path.c_str(), temporary_path.c_str(),
-                               backup_path.c_str(), REPLACEFILE_WRITE_THROUGH,
-                               nullptr, nullptr);
+      // Copy the current valid file to the backup first. If backup creation or
+      // flushing fails, the current metadata file remains untouched.
+      if (!CopyFileW(path.c_str(), backup_path.c_str(), FALSE)) {
+        const DWORD backup_error = GetLastError();
+        DeleteFileW(temporary_path.c_str());
+        WriteSmokeTrace(profile_root_,
+                        "profile-metadata-backup-copy-failed-" +
+                            std::to_string(backup_error));
+        return false;
+      }
+
+      HANDLE backup_file = CreateFileW(
+          backup_path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+          OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+      if (backup_file == INVALID_HANDLE_VALUE) {
+        const DWORD backup_error = GetLastError();
+        DeleteFileW(temporary_path.c_str());
+        WriteSmokeTrace(profile_root_,
+                        "profile-metadata-backup-open-failed-" +
+                            std::to_string(backup_error));
+        return false;
+      }
+
+      const bool backup_flushed = FlushFileBuffers(backup_file) != FALSE;
+      const DWORD backup_flush_error =
+          backup_flushed ? ERROR_SUCCESS : GetLastError();
+      CloseHandle(backup_file);
+      if (!backup_flushed) {
+        DeleteFileW(temporary_path.c_str());
+        WriteSmokeTrace(profile_root_,
+                        "profile-metadata-backup-flush-failed-" +
+                            std::to_string(backup_flush_error));
+        return false;
+      }
+
+      // temporary_path and path share the same directory/volume. The
+      // replacement and write-through behavior are supported by MoveFileExW.
+      committed = MoveFileExW(
+          temporary_path.c_str(), path.c_str(),
+          MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
     } else {
       committed = MoveFileExW(temporary_path.c_str(), path.c_str(),
                               MOVEFILE_WRITE_THROUGH);
     }
 
     if (!committed) {
+      const DWORD commit_error = GetLastError();
       DeleteFileW(temporary_path.c_str());
+      WriteSmokeTrace(profile_root_,
+                      "profile-metadata-commit-failed-" +
+                          std::to_string(commit_error));
       return false;
     }
     profile_metadata_recovered_from_backup_ = false;
+    WriteSmokeTrace(profile_root_, "profile-metadata-commit-complete");
     return true;
   }
 
