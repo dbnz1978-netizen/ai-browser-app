@@ -396,7 +396,7 @@ function App() {
               <button
                 type="button"
                 disabled={!snapshot.downloads.some((item) =>
-                  item.state === "completed" || item.state === "cancelled" || item.state === "interrupted"
+                  !item.isActive && (item.state === "completed" || item.state === "cancelled" || item.state === "interrupted")
                 )}
                 onClick={() => void runOperation(() => window.browser.clearDownloadHistory())}
               >

@@ -409,6 +409,7 @@ function registerDownloadHandlers(browserSession: ReturnType<typeof session.from
       origin: getDownloadOrigin(item.getURL()),
       mimeType: item.getMimeType(),
       state: "progressing",
+      isActive: true,
       receivedBytes: Math.max(0, item.getReceivedBytes()),
       totalBytes: Math.max(0, item.getTotalBytes()),
       savePath: "",
@@ -434,7 +435,7 @@ function registerDownloadHandlers(browserSession: ReturnType<typeof session.from
       refreshRecord();
       if (state === "interrupted") {
         record.state = "interrupted";
-        record.errorMessage = "Загрузка прервана.";
+        record.errorMessage = "Загрузка прервана. Её можно попробовать продолжить.";
       } else {
         record.state = item.isPaused() ? "paused" : "progressing";
       }
@@ -444,6 +445,7 @@ function registerDownloadHandlers(browserSession: ReturnType<typeof session.from
     item.once("done", (_doneEvent, state) => {
       refreshRecord();
       record.state = state as BrowserDownloadState;
+      record.isActive = false;
       if (state === "interrupted") {
         record.errorMessage = "Не удалось завершить загрузку.";
       } else {

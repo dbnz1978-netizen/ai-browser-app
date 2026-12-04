@@ -40,6 +40,7 @@ export interface BrowserDownload {
   origin: string;
   mimeType: string;
   state: BrowserDownloadState;
+  isActive: boolean;
   receivedBytes: number;
   totalBytes: number;
   savePath: string;
