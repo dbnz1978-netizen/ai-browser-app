@@ -5,6 +5,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <utility>
 #include <vector>
@@ -14,7 +15,9 @@
 #include "include/cef_browser.h"
 #include "include/cef_callback.h"
 #include "include/cef_cookie.h"
+#include "include/cef_parser.h"
 #include "include/cef_request_context.h"
+#include "include/cef_values.h"
 #include "include/cef_request_context_handler.h"
 #include "include/views/cef_browser_view.h"
 #include "include/views/cef_box_layout.h"
@@ -40,6 +43,20 @@ constexpr int kReloadButtonId = 12;
 constexpr int kGoButtonId = 13;
 constexpr int kAddProfileButtonId = 14;
 constexpr int kProfileButtonIdBase = 1000;
+
+constexpr int kProfileMetadataSchemaVersion = 1;
+constexpr size_t kMaximumSavedProfiles = 128;
+constexpr int kProfileColorPaletteSize = 6;
+constexpr cef_color_t kProfileColors[kProfileColorPaletteSize] = {
+    0xFF2563EB, 0xFF16A34A, 0xFFF59E0B,
+    0xFF9333EA, 0xFFEF4444, 0xFF0D9488};
+
+struct ProfileMetadata {
+  int id = 0;
+  std::wstring name;
+  std::wstring description;
+  int color_index = 0;
+};
 
 void WriteSmokeTrace(const std::filesystem::path& profile_root,
                      const std::string& message) {
@@ -240,11 +257,35 @@ class BrowserWindow final : public CefWindowDelegate,
       navigation_layout->SetFlexForView(address_field_, 1);
     }
 
-    // Request contexts initialize asynchronously. Their BrowserViews are
-    // created later from OnRequestContextInitialized callbacks.
+    // The persistent profile list is separate from the current browser
+    // window. Each saved profile gets its own request context and storage path.
     active_tab_index_ = -1;
-    CreateProfileTab(1, L"Аккаунт 1");
-    CreateProfileTab(2, L"Аккаунт 2");
+    LoadProfileMetadata();
+    WriteSmokeTrace(profile_root_,
+                    "profile-list-loaded-" +
+                        std::to_string(profile_metadata_.size()));
+    for (const auto& profile : profile_metadata_) {
+      const size_t previous_size = tabs_.size();
+      CreateProfileTab(profile);
+      if (tabs_.size() != previous_size + 1) {
+        profile_metadata_save_failed_ = true;
+        continue;
+      }
+      if (profile_metadata_loaded_from_disk_) {
+        WriteSmokeTrace(profile_root_,
+                        "profile-tab-loaded-" + std::to_string(profile.id));
+      }
+    }
+
+    if (!profile_metadata_loaded_from_disk_ ||
+        profile_metadata_recovered_from_backup_) {
+      if (!SaveProfileMetadata()) {
+        profile_metadata_save_failed_ = true;
+        WriteSmokeTrace(profile_root_, "profile-metadata-initial-save-failed");
+      } else {
+        WriteSmokeTrace(profile_root_, "profile-metadata-initialized");
+      }
+    }
 
     for (auto& tab : tabs_) {
       tabs_bar_->AddChildView(tab.tab_button);
@@ -570,6 +611,8 @@ class BrowserWindow final : public CefWindowDelegate,
   struct Tab {
     int id = 0;
     std::wstring name;
+    std::wstring description;
+    int color_index = 0;
     bool activate_when_ready = false;
     bool request_context_ready = false;
     bool cookie_manager_ready = false;
@@ -626,7 +669,7 @@ class BrowserWindow final : public CefWindowDelegate,
   }
 
   bool AllProfilesCookieSet() const {
-    return tabs_.size() == 2 &&
+    return tabs_.size() >= 2 &&
            tabs_[0].cookie_set_completed && tabs_[1].cookie_set_completed &&
            tabs_[0].cookie_operation_succeeded &&
            tabs_[1].cookie_operation_succeeded;
@@ -634,7 +677,7 @@ class BrowserWindow final : public CefWindowDelegate,
 
   void StartCookiePersistenceTestIfReady() {
     CEF_REQUIRE_UI_THREAD();
-    if (cookie_test_started_ || tabs_.size() != 2 ||
+    if (cookie_test_started_ || tabs_.size() < 2 ||
         !tabs_[0].cookie_manager_ready || !tabs_[1].cookie_manager_ready) {
       return;
     }
@@ -644,7 +687,8 @@ class BrowserWindow final : public CefWindowDelegate,
     if (mode == "write") {
       const char cookie_name[] = "ai_browser_session_probe";
       const CefString cookie_url = L"https://example.com/";
-      for (auto& tab : tabs_) {
+      for (size_t i = 0; i < 2; ++i) {
+        auto& tab = tabs_[i];
         CefCookie cookie;
         const std::string expected_value = ExpectedCookieValue(tab.id);
         CefString(&cookie.name).FromASCII(cookie_name);
@@ -666,7 +710,8 @@ class BrowserWindow final : public CefWindowDelegate,
     if (mode == "verify") {
       const std::string cookie_name = "ai_browser_session_probe";
       const CefString cookie_url = L"https://example.com/";
-      for (auto& tab : tabs_) {
+      for (size_t i = 0; i < 2; ++i) {
+        auto& tab = tabs_[i];
         const bool accepted = tab.cookie_manager->VisitUrlCookies(
             cookie_url, true,
             new ProfileCookieVisitor(this, tab.id, cookie_name,
@@ -691,7 +736,8 @@ class BrowserWindow final : public CefWindowDelegate,
   }
 
   void FlushProfileCookieStores() {
-    for (auto& tab : tabs_) {
+    for (size_t i = 0; i < 2; ++i) {
+      auto& tab = tabs_[i];
       if (!tab.cookie_manager->FlushStore(
               new ProfileCookieFlushCallback(this, tab.id))) {
         cookie_test_failed_ = true;
@@ -702,32 +748,298 @@ class BrowserWindow final : public CefWindowDelegate,
     }
   }
 
-  void CreateProfileTab(int id, const std::wstring& name) {
+  static int NormalizeProfileColorIndex(int color_index) {
+    if (color_index < 0 || color_index >= kProfileColorPaletteSize) {
+      return 0;
+    }
+    return color_index;
+  }
+
+  bool ReadProfileMetadataFile(
+      const std::filesystem::path& path,
+      std::vector<ProfileMetadata>& profiles_out,
+      int& next_profile_id_out) const {
+    std::error_code size_error;
+    const uintmax_t file_size = std::filesystem::file_size(path, size_error);
+    if (size_error || file_size == 0 || file_size > 1024 * 1024) {
+      return false;
+    }
+
+    std::ifstream input(path, std::ios::binary);
+    if (!input) {
+      return false;
+    }
+    const std::string json((std::istreambuf_iterator<char>(input)),
+                           std::istreambuf_iterator<char>());
+    if (input.bad() || json.empty()) {
+      return false;
+    }
+
+    CefRefPtr<CefValue> root_value =
+        CefParseJSON(json.data(), json.size(), JSON_PARSER_RFC);
+    if (!root_value || root_value->GetType() != VTYPE_DICTIONARY) {
+      return false;
+    }
+
+    CefRefPtr<CefDictionaryValue> root = root_value->GetDictionary();
+    if (!root ||
+        root->GetType("schema_version") != VTYPE_INT ||
+        root->GetInt("schema_version") != kProfileMetadataSchemaVersion ||
+        root->GetType("profiles") != VTYPE_LIST) {
+      return false;
+    }
+
+    CefRefPtr<CefListValue> list = root->GetList("profiles");
+    if (!list || list->GetSize() < 2 ||
+        list->GetSize() > kMaximumSavedProfiles) {
+      return false;
+    }
+
+    std::vector<ProfileMetadata> loaded_profiles;
+    int maximum_profile_id = 0;
+    for (size_t i = 0; i < list->GetSize(); ++i) {
+      CefRefPtr<CefDictionaryValue> entry = list->GetDictionary(i);
+      if (!entry ||
+          entry->GetType("id") != VTYPE_INT ||
+          entry->GetType("name") != VTYPE_STRING) {
+        return false;
+      }
+
+      ProfileMetadata profile;
+      profile.id = entry->GetInt("id");
+      profile.name = entry->GetString("name").ToWString();
+      if (entry->GetType("description") == VTYPE_STRING) {
+        profile.description =
+            entry->GetString("description").ToWString();
+      }
+      if (entry->GetType("color_index") == VTYPE_INT) {
+        profile.color_index =
+            NormalizeProfileColorIndex(entry->GetInt("color_index"));
+      }
+
+      if (profile.id <= 0 || profile.id > 100000 ||
+          profile.name.empty() || profile.name.size() > 64 ||
+          profile.description.size() > 512) {
+        return false;
+      }
+      for (const auto& existing : loaded_profiles) {
+        if (existing.id == profile.id) {
+          return false;
+        }
+      }
+
+      maximum_profile_id = std::max(maximum_profile_id, profile.id);
+      loaded_profiles.push_back(std::move(profile));
+    }
+
+    int stored_next_id = 0;
+    if (root->GetType("next_profile_id") == VTYPE_INT) {
+      stored_next_id = root->GetInt("next_profile_id");
+    }
+    profiles_out = std::move(loaded_profiles);
+    next_profile_id_out =
+        stored_next_id > maximum_profile_id
+            ? stored_next_id
+            : maximum_profile_id + 1;
+    return true;
+  }
+
+  void LoadProfileMetadata() {
+    std::error_code directory_error;
+    std::filesystem::create_directories(profile_root_, directory_error);
+
+    const std::filesystem::path metadata_path =
+        std::filesystem::path(profile_root_) / L"profiles.json";
+    const std::filesystem::path backup_path =
+        std::filesystem::path(profile_root_) / L"profiles.json.bak";
+
+    std::vector<ProfileMetadata> loaded_profiles;
+    int loaded_next_id = 3;
+    if (ReadProfileMetadataFile(metadata_path, loaded_profiles,
+                                loaded_next_id)) {
+      profile_metadata_ = std::move(loaded_profiles);
+      next_profile_id_ = loaded_next_id;
+      profile_metadata_loaded_from_disk_ = true;
+      return;
+    }
+
+    if (ReadProfileMetadataFile(backup_path, loaded_profiles,
+                                loaded_next_id)) {
+      profile_metadata_ = std::move(loaded_profiles);
+      next_profile_id_ = loaded_next_id;
+      profile_metadata_loaded_from_disk_ = true;
+      profile_metadata_recovered_from_backup_ = true;
+      WriteSmokeTrace(profile_root_, "profile-metadata-recovered-from-backup");
+      return;
+    }
+
+    const bool main_exists =
+        GetFileAttributesW(metadata_path.c_str()) != INVALID_FILE_ATTRIBUTES;
+    const bool backup_exists =
+        GetFileAttributesW(backup_path.c_str()) != INVALID_FILE_ATTRIBUTES;
+    if (main_exists) {
+      const std::filesystem::path corrupt_path =
+          std::filesystem::path(profile_root_) / L"profiles.json.corrupt";
+      MoveFileExW(metadata_path.c_str(), corrupt_path.c_str(),
+                  MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    }
+    if (backup_exists) {
+      const std::filesystem::path corrupt_backup_path =
+          std::filesystem::path(profile_root_) / L"profiles.json.corrupt.bak";
+      MoveFileExW(backup_path.c_str(), corrupt_backup_path.c_str(),
+                  MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    }
+
+    profile_metadata_.clear();
+    profile_metadata_.push_back(
+        ProfileMetadata{1, L"Аккаунт 1", L"", 0});
+    profile_metadata_.push_back(
+        ProfileMetadata{2, L"Аккаунт 2", L"", 1});
+    next_profile_id_ = 3;
+    profile_metadata_loaded_from_disk_ = false;
+  }
+
+  bool WriteProfileMetadataAtomically(const std::filesystem::path& path,
+                                      const std::string& data) {
+    const std::filesystem::path temporary_path =
+        std::filesystem::path(path.wstring() + L".tmp");
+    const std::filesystem::path backup_path =
+        std::filesystem::path(path.wstring() + L".bak");
+
+    HANDLE file = CreateFileW(temporary_path.c_str(), GENERIC_WRITE, 0,
+                              nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+                              nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+      return false;
+    }
+
+    DWORD bytes_written = 0;
+    const DWORD bytes_to_write = static_cast<DWORD>(data.size());
+    const bool wrote_all =
+        WriteFile(file, data.data(), bytes_to_write, &bytes_written, nullptr) &&
+        bytes_written == bytes_to_write;
+    const bool flushed = wrote_all && FlushFileBuffers(file);
+    CloseHandle(file);
+    if (!flushed) {
+      DeleteFileW(temporary_path.c_str());
+      return false;
+    }
+
+    const bool destination_exists =
+        GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+    BOOL committed = FALSE;
+    if (destination_exists && profile_metadata_recovered_from_backup_) {
+      committed = MoveFileExW(
+          temporary_path.c_str(), path.c_str(),
+          MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    } else if (destination_exists) {
+      DeleteFileW(backup_path.c_str());
+      committed = ReplaceFileW(path.c_str(), temporary_path.c_str(),
+                               backup_path.c_str(), REPLACEFILE_WRITE_THROUGH,
+                               nullptr, nullptr);
+    } else {
+      committed = MoveFileExW(temporary_path.c_str(), path.c_str(),
+                              MOVEFILE_WRITE_THROUGH);
+    }
+
+    if (!committed) {
+      DeleteFileW(temporary_path.c_str());
+      return false;
+    }
+    profile_metadata_recovered_from_backup_ = false;
+    return true;
+  }
+
+  bool SaveProfileMetadata() {
+    if (profile_metadata_.size() < 2 ||
+        profile_metadata_.size() > kMaximumSavedProfiles) {
+      return false;
+    }
+
+    CefRefPtr<CefDictionaryValue> root = CefDictionaryValue::Create();
+    CefRefPtr<CefListValue> list = CefListValue::Create();
+    if (!root || !list || !list->SetSize(profile_metadata_.size())) {
+      return false;
+    }
+
+    root->SetInt("schema_version", kProfileMetadataSchemaVersion);
+    root->SetInt("next_profile_id", next_profile_id_);
+    for (size_t i = 0; i < profile_metadata_.size(); ++i) {
+      const auto& profile = profile_metadata_[i];
+      CefRefPtr<CefDictionaryValue> entry = CefDictionaryValue::Create();
+      if (!entry) {
+        return false;
+      }
+      entry->SetInt("id", profile.id);
+      entry->SetString("name", CefString(profile.name));
+      entry->SetString("description", CefString(profile.description));
+      entry->SetInt("color_index",
+                    NormalizeProfileColorIndex(profile.color_index));
+      if (!list->SetDictionary(i, entry)) {
+        return false;
+      }
+    }
+    if (!root->SetList("profiles", list)) {
+      return false;
+    }
+
+    CefRefPtr<CefValue> root_value = CefValue::Create();
+    if (!root_value || !root_value->SetDictionary(root)) {
+      return false;
+    }
+    const CefString serialized =
+        CefWriteJSON(root_value, JSON_WRITER_PRETTY_PRINT);
+    const std::string json = serialized.ToString();
+    if (json.empty() || json.size() > 1024 * 1024) {
+      return false;
+    }
+
+    CefRefPtr<CefValue> verification =
+        CefParseJSON(json.data(), json.size(), JSON_PARSER_RFC);
+    if (!verification || verification->GetType() != VTYPE_DICTIONARY) {
+      return false;
+    }
+
+    std::error_code directory_error;
+    std::filesystem::create_directories(profile_root_, directory_error);
+    if (directory_error) {
+      return false;
+    }
+    const std::filesystem::path metadata_path =
+        std::filesystem::path(profile_root_) / L"profiles.json";
+    return WriteProfileMetadataAtomically(metadata_path, json);
+  }
+
+  void CreateProfileTab(const ProfileMetadata& profile) {
     CEF_REQUIRE_UI_THREAD();
 
     const std::filesystem::path profile_path =
         std::filesystem::path(profile_root_) /
-        (L"account-" + std::to_wstring(id));
+        (L"account-" + std::to_wstring(profile.id));
     std::error_code error;
     std::filesystem::create_directories(profile_path, error);
     if (error) {
       WriteSmokeTrace(profile_root_,
                       "profile-directory-create-failed-" +
-                          std::to_string(id));
+                          std::to_string(profile.id));
       return;
     }
 
     Tab tab;
-    tab.id = id;
-    tab.name = name;
-    tab.tab_button = CreateButton(name, kProfileButtonIdBase + id);
+    tab.id = profile.id;
+    tab.name = profile.name;
+    tab.description = profile.description;
+    tab.color_index = NormalizeProfileColorIndex(profile.color_index);
+    tab.tab_button = CreateButton(profile.name,
+                                  kProfileButtonIdBase + profile.id);
+    tab.tab_button->SetBackgroundColor(kProfileColors[tab.color_index]);
     tabs_.push_back(std::move(tab));
 
     // Register the profile before creating its context so even an immediate
     // initialization callback can find its owning tab.
     Tab& stored_tab = tabs_.back();
     stored_tab.request_context_handler =
-        new ProfileRequestContextHandler(this, id);
+        new ProfileRequestContextHandler(this, profile.id);
 
     CefRequestContextSettings context_settings;
     CefString(&context_settings.cache_path) = profile_path.wstring();
@@ -738,7 +1050,7 @@ class BrowserWindow final : public CefWindowDelegate,
     if (!stored_tab.request_context) {
       WriteSmokeTrace(profile_root_,
                       "profile-request-context-create-failed-" +
-                          std::to_string(id));
+                          std::to_string(profile.id));
       tabs_.pop_back();
     }
   }
@@ -789,21 +1101,38 @@ class BrowserWindow final : public CefWindowDelegate,
 
   void AddProfileTab() {
     CEF_REQUIRE_UI_THREAD();
-    if (!tabs_bar_) {
+    if (!tabs_bar_ || profile_metadata_.size() >= kMaximumSavedProfiles) {
       return;
     }
 
     const int profile_id = next_profile_id_;
-    const std::wstring name = L"Аккаунт " + std::to_wstring(profile_id);
+    ProfileMetadata metadata;
+    metadata.id = profile_id;
+    metadata.name = L"Аккаунт " + std::to_wstring(profile_id);
+    metadata.description.clear();
+    metadata.color_index = profile_id % kProfileColorPaletteSize;
+
     const size_t previous_size = tabs_.size();
-    CreateProfileTab(profile_id, name);
+    CreateProfileTab(metadata);
     if (tabs_.size() != previous_size + 1) {
       WriteSmokeTrace(profile_root_,
                       "profile-tab-add-failed-" +
                           std::to_string(profile_id));
       return;
     }
-    ++next_profile_id_;
+
+    profile_metadata_.push_back(metadata);
+    next_profile_id_ = profile_id + 1;
+    if (!SaveProfileMetadata()) {
+      profile_metadata_save_failed_ = true;
+      WriteSmokeTrace(profile_root_,
+                      "profile-metadata-save-failed-" +
+                          std::to_string(profile_id));
+    } else {
+      WriteSmokeTrace(profile_root_,
+                      "profile-metadata-saved-" +
+                          std::to_string(profile_id));
+    }
 
     Tab& tab = tabs_.back();
     tab.activate_when_ready = true;
@@ -845,11 +1174,12 @@ class BrowserWindow final : public CefWindowDelegate,
       if (!cookie_managers_requested_) {
         // The cookie persistence probe intentionally targets the two seed
         // profiles. Additional profiles are created after this test completes.
-        if (tabs_.size() != 2) {
+        if (tabs_.size() < 2) {
           return;
         }
         cookie_managers_requested_ = true;
-        for (auto& tab : tabs_) {
+        for (size_t i = 0; i < 2; ++i) {
+          auto& tab = tabs_[i];
           tab.cookie_manager = tab.request_context->GetCookieManager(
               new ProfileCookieManagerReadyCallback(this, tab.id));
           if (!tab.cookie_manager) {
@@ -956,7 +1286,8 @@ class BrowserWindow final : public CefWindowDelegate,
         IsDynamicTabsSmokeTestEnabled() ? 3u : 2u;
     if (!profile_contexts_isolated_ || tabs_.size() != expected_tab_count ||
         created_browser_count_ < tabs_.size() || !browser_views_created_ ||
-        !cookie_flow_complete_ || cookie_test_failed_) {
+        !cookie_flow_complete_ || cookie_test_failed_ ||
+        profile_metadata_save_failed_) {
       return;
     }
 
@@ -1119,7 +1450,11 @@ class BrowserWindow final : public CefWindowDelegate,
   bool initial_pair_views_created_ = false;
   bool dynamic_smoke_profile_added_ = false;
   bool smoke_marker_written_ = false;
+  bool profile_metadata_loaded_from_disk_ = false;
+  bool profile_metadata_recovered_from_backup_ = false;
+  bool profile_metadata_save_failed_ = false;
   int next_profile_id_ = 3;
+  std::vector<ProfileMetadata> profile_metadata_;
   CefRefPtr<CefWindow> window_;
   CefRefPtr<CefPanel> root_panel_;
   CefRefPtr<CefPanel> tabs_bar_;
