@@ -29,6 +29,12 @@ const browserApi: BrowserApi = {
   respondToPermission: (requestId: string, granted: boolean) =>
     ipcRenderer.invoke("browser:respond-permission", requestId, granted),
 
+  downloadAction: (downloadId, action) =>
+    ipcRenderer.invoke("browser:download-action", downloadId, action),
+
+  clearDownloadHistory: () =>
+    ipcRenderer.invoke("browser:clear-download-history"),
+
   onStateChanged: (callback: (snapshot: BrowserSnapshot) => void) => {
     const listener = (_event: IpcRendererEvent, snapshot: BrowserSnapshot) => {
       callback(snapshot);

@@ -13,6 +13,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { normalizeNavigationInput, isAllowedPageUrl, isAllowedPopupUrl } from "../shared/navigation";
+import { getDownloadOrigin, sanitizeDownloadFilename } from "../shared/download-utils";
 import { parseBrowserState } from "../shared/state";
 import {
   BROWSER_STATE_SCHEMA,
@@ -21,6 +22,9 @@ import {
   SESSION_COLORS
 } from "../shared/types";
 import type {
+  BrowserDownload,
+  BrowserDownloadAction,
+  BrowserDownloadState,
   BrowserPermissionRequest,
   BrowserSession,
   BrowserSnapshot,
@@ -84,6 +88,16 @@ interface PendingMediaPermission {
 const pendingMediaPermissions = new Map<string, PendingMediaPermission>();
 const mediaPermissionDecisions = new Map<string, boolean>();
 
+const downloads: BrowserDownload[] = [];
+const MAX_DOWNLOAD_HISTORY = 50;
+const downloadSessions = new WeakSet<object>();
+const activeDownloadControls = new Map<string, {
+  cancel: () => void;
+  pause: () => void;
+  resume: () => void;
+}>(); 
+let downloadPublishTimer: NodeJS.Timeout | null = null;
+
 function createTabRecord(
   sessionId: string = randomUUID(),
   sessionName?: string,
@@ -143,7 +157,7 @@ function getActiveTab(): TabRecord | undefined {
   return getTab(activeTabId);
 }
 
-function toSavedSnapshot(): Omit<BrowserSnapshot, "permissionRequests"> {
+function toSavedSnapshot(): Omit<BrowserSnapshot, "permissionRequests" | "downloads"> {
   return {
     sessions: browserSessions.map((account) => ({ ...account })),
     tabs: tabs.map((tab) => ({
@@ -169,7 +183,8 @@ function toSnapshot(): BrowserSnapshot {
     permissionRequests: Array.from(pendingMediaPermissions.values(), ({ request }) => ({
       ...request,
       mediaTypes: [...request.mediaTypes]
-    }))
+    })),
+    downloads: downloads.map((download) => ({ ...download }))
   };
 }
 
@@ -314,6 +329,198 @@ function respondToPermission(requestId: string, granted: boolean): void {
   publishState();
 }
 
+function scheduleDownloadPublish(): void {
+  if (downloadPublishTimer) {
+    return;
+  }
+  downloadPublishTimer = setTimeout(() => {
+    downloadPublishTimer = null;
+    publishState();
+  }, 160);
+}
+
+function pruneDownloadHistory(): void {
+  while (downloads.length > MAX_DOWNLOAD_HISTORY) {
+    let removableIndex = -1;
+    for (let index = downloads.length - 1; index >= 0; index -= 1) {
+      if (!activeDownloadControls.has(downloads[index].id)) {
+        removableIndex = index;
+        break;
+      }
+    }
+    if (removableIndex < 0) {
+      break;
+    }
+    downloads.splice(removableIndex, 1);
+  }
+}
+
+function registerDownloadHandlers(browserSession: ReturnType<typeof session.fromPartition>): void {
+  if (downloadSessions.has(browserSession)) {
+    return;
+  }
+  downloadSessions.add(browserSession);
+
+  browserSession.on("will-download", (event, item, contents) => {
+    const sourceTab = contents
+      ? tabs.find((candidate) =>
+          candidate.view &&
+          !candidate.view.webContents.isDestroyed() &&
+          candidate.view.webContents.id === contents.id
+        )
+      : undefined;
+
+    if (!sourceTab) {
+      event.preventDefault();
+      return;
+    }
+
+    const account = getSession(sourceTab.sessionId);
+    if (!account) {
+      event.preventDefault();
+      return;
+    }
+
+    const filename = sanitizeDownloadFilename(item.getFilename());
+    let suggestedFolder = app.getPath("downloads");
+    try {
+      suggestedFolder = path.join(suggestedFolder, "AI Browser");
+      fs.mkdirSync(suggestedFolder, { recursive: true });
+    } catch (error) {
+      console.warn("Could not prepare the AI Browser download folder:", error);
+      suggestedFolder = app.getPath("downloads");
+    }
+
+    try {
+      item.setSaveDialogOptions({
+        title: "Сохранить файл",
+        buttonLabel: "Сохранить",
+        defaultPath: path.join(suggestedFolder, filename)
+      });
+    } catch (error) {
+      console.warn("Could not customize the native download dialog:", error);
+    }
+
+    const record: BrowserDownload = {
+      id: randomUUID(),
+      tabId: sourceTab.id,
+      sessionName: account.name,
+      filename,
+      origin: getDownloadOrigin(item.getURL()),
+      mimeType: item.getMimeType(),
+      state: "progressing",
+      receivedBytes: Math.max(0, item.getReceivedBytes()),
+      totalBytes: Math.max(0, item.getTotalBytes()),
+      savePath: "",
+      startedAt: new Date().toISOString(),
+      errorMessage: ""
+    };
+    downloads.unshift(record);
+
+    const refreshRecord = (): void => {
+      record.filename = sanitizeDownloadFilename(item.getFilename());
+      record.receivedBytes = Math.max(0, item.getReceivedBytes());
+      record.totalBytes = Math.max(0, item.getTotalBytes());
+      record.savePath = item.getSavePath() || record.savePath;
+    };
+
+    activeDownloadControls.set(record.id, {
+      cancel: () => item.cancel(),
+      pause: () => item.pause(),
+      resume: () => item.resume()
+    });
+
+    item.on("updated", (_updateEvent, state) => {
+      refreshRecord();
+      if (state === "interrupted") {
+        record.state = "interrupted";
+        record.errorMessage = "Загрузка прервана.";
+      } else {
+        record.state = item.isPaused() ? "paused" : "progressing";
+      }
+      scheduleDownloadPublish();
+    });
+
+    item.once("done", (_doneEvent, state) => {
+      refreshRecord();
+      record.state = state as BrowserDownloadState;
+      if (state === "interrupted") {
+        record.errorMessage = "Не удалось завершить загрузку.";
+      } else {
+        record.errorMessage = "";
+      }
+      if (record.savePath) {
+        record.filename = sanitizeDownloadFilename(path.basename(record.savePath));
+      }
+      activeDownloadControls.delete(record.id);
+      pruneDownloadHistory();
+      publishState();
+    });
+
+    pruneDownloadHistory();
+    publishState();
+  });
+}
+
+async function performDownloadAction(
+  downloadId: string,
+  action: BrowserDownloadAction
+): Promise<void> {
+  const download = downloads.find((item) => item.id === downloadId);
+  if (!download) {
+    return;
+  }
+
+  const controls = activeDownloadControls.get(downloadId);
+  if (action === "cancel") {
+    controls?.cancel();
+    return;
+  }
+  if (action === "pause") {
+    controls?.pause();
+    return;
+  }
+  if (action === "resume") {
+    controls?.resume();
+    return;
+  }
+  if (action === "remove") {
+    if (!controls) {
+      const index = downloads.findIndex((item) => item.id === downloadId);
+      if (index >= 0) {
+        downloads.splice(index, 1);
+        publishState();
+      }
+    }
+    return;
+  }
+
+  if (download.state !== "completed" || !download.savePath || !fs.existsSync(download.savePath)) {
+    throw new Error("Файл загрузки пока недоступен.");
+  }
+
+  if (action === "show") {
+    shell.showItemInFolder(download.savePath);
+    return;
+  }
+
+  if (action === "open") {
+    const error = await shell.openPath(download.savePath);
+    if (error) {
+      throw new Error("Не удалось открыть файл: " + error);
+    }
+  }
+}
+
+function clearDownloadHistory(): void {
+  for (let index = downloads.length - 1; index >= 0; index -= 1) {
+    if (!activeDownloadControls.has(downloads[index].id)) {
+      downloads.splice(index, 1);
+    }
+  }
+  publishState();
+}
+
 function safePageNavigation(event: Electron.Event, url: string): void {
   if (url === "about:blank" || isAllowedPageUrl(url)) {
     return;
@@ -338,6 +545,7 @@ function createPageView(tab: TabRecord): WebContentsView {
 
   const partition = "persist:ai-browser-" + tab.sessionId;
   const browserSession = session.fromPartition(partition);
+  registerDownloadHandlers(browserSession);
 
   browserSession.setPermissionRequestHandler((requestingContents, permission, callback, details) => {
     if (permission !== "media" || !requestingContents || !details) {
@@ -956,6 +1164,25 @@ function registerIpcHandlers(): void {
     if (typeof requestId === "string" && typeof granted === "boolean") {
       respondToPermission(requestId, granted);
     }
+  });
+
+  ipcMain.handle("browser:download-action", async (
+    event,
+    downloadId: string,
+    action: BrowserDownloadAction
+  ) => {
+    assertTrustedUi(event);
+    const allowedActions: BrowserDownloadAction[] = [
+      "pause", "resume", "cancel", "open", "show", "remove"
+    ];
+    if (typeof downloadId === "string" && allowedActions.includes(action)) {
+      await performDownloadAction(downloadId, action);
+    }
+  });
+
+  ipcMain.handle("browser:clear-download-history", (event) => {
+    assertTrustedUi(event);
+    clearDownloadHistory();
   });
 }
 

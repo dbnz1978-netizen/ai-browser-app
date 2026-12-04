@@ -30,11 +30,31 @@ export interface BrowserPermissionRequest {
   mediaTypes: MediaPermissionType[];
 }
 
+export type BrowserDownloadState = "progressing" | "paused" | "completed" | "cancelled" | "interrupted";
+
+export interface BrowserDownload {
+  id: string;
+  tabId: string;
+  sessionName: string;
+  filename: string;
+  origin: string;
+  mimeType: string;
+  state: BrowserDownloadState;
+  receivedBytes: number;
+  totalBytes: number;
+  savePath: string;
+  startedAt: string;
+  errorMessage: string;
+}
+
+export type BrowserDownloadAction = "pause" | "resume" | "cancel" | "open" | "show" | "remove";
+
 export interface BrowserSnapshot {
   tabs: BrowserTab[];
   sessions: BrowserSession[];
   activeTabId: string;
   permissionRequests: BrowserPermissionRequest[];
+  downloads: BrowserDownload[];
 }
 
 export interface SessionDetails {
@@ -55,6 +75,8 @@ export interface BrowserApi {
   reload(tabId: string): Promise<void>;
   updateSession(tabId: string, details: SessionDetails): Promise<void>;
   respondToPermission(requestId: string, granted: boolean): Promise<void>;
+  downloadAction(downloadId: string, action: BrowserDownloadAction): Promise<void>;
+  clearDownloadHistory(): Promise<void>;
   onStateChanged(callback: (snapshot: BrowserSnapshot) => void): () => void;
 }
 

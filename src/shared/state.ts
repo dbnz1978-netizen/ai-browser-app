@@ -148,6 +148,7 @@ export function parseBrowserState(value: unknown): BrowserSnapshot | null {
     activeTabId: tabs.some((tab) => tab.id === storedActiveId)
       ? storedActiveId
       : (tabs[0]?.id ?? ""),
-    permissionRequests: []
+    permissionRequests: [],
+    downloads: []
   };
 }

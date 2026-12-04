@@ -7,8 +7,34 @@ const EMPTY_STATE: BrowserSnapshot = {
   tabs: [],
   sessions: [],
   activeTabId: "",
-  permissionRequests: []
+  permissionRequests: [],
+  downloads: []
 };
+
+function formatBytes(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) {
+    return "0 Б";
+  }
+  const units = ["Б", "КБ", "МБ", "ГБ", "ТБ"];
+  let size = value;
+  let unitIndex = 0;
+  while (size >= 1024 && unitIndex < units.length - 1) {
+    size /= 1024;
+    unitIndex += 1;
+  }
+  const precision = unitIndex === 0 || size >= 100 ? 0 : size >= 10 ? 1 : 2;
+  return size.toFixed(precision) + " " + units[unitIndex];
+}
+
+function getDownloadStatusLabel(state: string): string {
+  switch (state) {
+    case "completed": return "Завершено";
+    case "cancelled": return "Отменено";
+    case "interrupted": return "Прервано";
+    case "paused": return "Пауза";
+    default: return "Загружается";
+  }
+}
 
 function App() {
   const [snapshot, setSnapshot] = useState<BrowserSnapshot>(EMPTY_STATE);
@@ -16,6 +42,7 @@ function App() {
   const [tabSearch, setTabSearch] = useState("");
   const [sessionEditorOpen, setSessionEditorOpen] = useState(false);
   const [sessionListOpen, setSessionListOpen] = useState(false);
+  const [downloadsOpen, setDownloadsOpen] = useState(false);
   const [sessionDraft, setSessionDraft] = useState<SessionDetails>({
     sessionName: "",
     sessionDescription: "",
@@ -260,6 +287,22 @@ function App() {
           </button>
 
           <button
+            className="downloads-toggle"
+            type="button"
+            onClick={() => {
+              setDownloadsOpen((open) => !open);
+              setSessionListOpen(false);
+            }}
+            aria-expanded={downloadsOpen}
+            aria-label={downloadsOpen ? "Скрыть загрузки" : "Показать загрузки"}
+            title="Загрузки"
+          >
+            Загрузки <span>{snapshot.downloads.filter((item) =>
+              item.state === "progressing" || item.state === "paused"
+            ).length || snapshot.downloads.length}</span>
+          </button>
+
+          <button
             className="session-list-button"
             type="button"
             onClick={() => setSessionListOpen((open) => !open)}
@@ -341,6 +384,101 @@ function App() {
           </button>
         </div>
       </header>
+
+      {downloadsOpen ? (
+        <section className="downloads-panel" aria-label="Загрузки">
+          <div className="downloads-panel-heading">
+            <div>
+              <strong>Загрузки</strong>
+              <span>{snapshot.downloads.length} в списке</span>
+            </div>
+            <div className="downloads-panel-actions">
+              <button
+                type="button"
+                disabled={!snapshot.downloads.some((item) =>
+                  item.state === "completed" || item.state === "cancelled" || item.state === "interrupted"
+                )}
+                onClick={() => void runOperation(() => window.browser.clearDownloadHistory())}
+              >
+                Очистить список
+              </button>
+              <button
+                type="button"
+                className="downloads-close"
+                onClick={() => setDownloadsOpen(false)}
+                aria-label="Закрыть список загрузок"
+              >
+                ×
+              </button>
+            </div>
+          </div>
+          {snapshot.downloads.length === 0 ? (
+            <p className="downloads-empty">Загрузок пока нет.</p>
+          ) : (
+            <div className="downloads-list">
+              {snapshot.downloads.map((download) => {
+                const isActive = download.state === "progressing" || download.state === "paused";
+                const progress = download.totalBytes > 0
+                  ? Math.min(100, Math.round(download.receivedBytes / download.totalBytes * 100))
+                  : null;
+                return (
+                  <article className="download-item" key={download.id}>
+                    <div className="download-item-heading">
+                      <span className="download-filename" title={download.filename}>{download.filename}</span>
+                      <span className={"download-state " + download.state}>
+                        {getDownloadStatusLabel(download.state)}
+                      </span>
+                    </div>
+                    <div className="download-item-meta">
+                      <span>{download.origin}</span>
+                      <span>Аккаунт: {download.sessionName}</span>
+                    </div>
+                    {isActive ? (
+                      <div className="download-progress">
+                        <div className="download-progress-track">
+                          <div
+                            className={"download-progress-fill" + (progress === null ? " indeterminate" : "")}
+                            style={progress === null ? undefined : { width: progress + "%" }}
+                          />
+                        </div>
+                        <span>
+                          {formatBytes(download.receivedBytes)}
+                          {download.totalBytes > 0 ? " / " + formatBytes(download.totalBytes) : ""}
+                        </span>
+                      </div>
+                    ) : null}
+                    {download.errorMessage ? (
+                      <p className="download-error">{download.errorMessage}</p>
+                    ) : null}
+                    <div className="download-item-actions">
+                      {isActive ? (
+                        <>
+                          {download.state === "paused" ? (
+                            <button type="button" onClick={() => void runOperation(() => window.browser.downloadAction(download.id, "resume"))}>Продолжить</button>
+                          ) : (
+                            <button type="button" onClick={() => void runOperation(() => window.browser.downloadAction(download.id, "pause"))}>Пауза</button>
+                          )}
+                          <button type="button" onClick={() => void runOperation(() => window.browser.downloadAction(download.id, "cancel"))}>Отменить</button>
+                        </>
+                      ) : null}
+                      {download.state === "completed" ? (
+                        <>
+                          <button type="button" onClick={() => void runOperation(() => window.browser.downloadAction(download.id, "open"))}>Открыть</button>
+                          <button type="button" onClick={() => void runOperation(() => window.browser.downloadAction(download.id, "show"))}>Показать в папке</button>
+                        </>
+                      ) : null}
+                      {!isActive ? (
+                        <button type="button" className="download-remove" onClick={() => void runOperation(() => window.browser.downloadAction(download.id, "remove"))}>Убрать из списка</button>
+                      ) : null}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+          <p className="downloads-footnote">Перед сохранением файла Windows покажет стандартное окно выбора места. Очистка списка не удаляет файлы.</p>
+        </section>
+      ) : null}
 
       {snapshot.permissionRequests.length > 0 ? (
         <div className="permission-prompts" role="region" aria-label="Запросы доступа сайтов" aria-live="polite">
