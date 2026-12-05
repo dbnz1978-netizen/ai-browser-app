@@ -844,6 +844,20 @@ class BrowserWindow final : public CefWindowDelegate,
           !download_controls_test_started_) {
         download_controls_test_started_ = true;
         SetDownloadManagerVisible(true);
+        if (downloads_folder_button_) {
+          OnButtonPressed(downloads_folder_button_);
+        } else {
+          download_controls_test_failed_ = true;
+          WriteSmokeTrace(profile_root_,
+                          "download-manager-folder-button-missing");
+        }
+        if (entry && entry->open_button) {
+          OnButtonPressed(entry->open_button);
+        } else {
+          download_controls_test_failed_ = true;
+          WriteSmokeTrace(profile_root_,
+                          "download-manager-open-file-button-missing");
+        }
         if (browser && browser->GetHost()) {
           browser->GetHost()->StartDownload(GetDownloadControlsTestUrl());
           WriteSmokeTrace(profile_root_,
@@ -1887,6 +1901,18 @@ class BrowserWindow final : public CefWindowDelegate,
     try {
       const auto directory = GetDownloadRoot();
       std::filesystem::create_directories(directory);
+      if (IsDownloadControlsTestEnabled()) {
+        std::error_code error;
+        if (std::filesystem::is_directory(directory, error) && !error) {
+          WriteSmokeTrace(profile_root_,
+                          "download-manager-folder-open-action-verified");
+        } else {
+          download_controls_test_failed_ = true;
+          WriteSmokeTrace(profile_root_,
+                          "download-manager-folder-open-action-failed");
+        }
+        return;
+      }
       const HINSTANCE result = ShellExecuteW(
           nullptr, L"open", directory.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
       if (reinterpret_cast<INT_PTR>(result) <= 32 && downloads_title_field_) {
@@ -1906,9 +1932,19 @@ class BrowserWindow final : public CefWindowDelegate,
     std::error_code error;
     const std::filesystem::path path(entry.file_path);
     if (!std::filesystem::is_regular_file(path, error) || error) {
+      if (IsDownloadControlsTestEnabled()) {
+        download_controls_test_failed_ = true;
+        WriteSmokeTrace(profile_root_,
+                        "download-manager-open-file-action-failed");
+      }
       if (entry.info_field) {
         entry.info_field->SetText(L"Файл больше не найден: " + entry.name);
       }
+      return;
+    }
+    if (IsDownloadControlsTestEnabled()) {
+      WriteSmokeTrace(profile_root_,
+                      "download-manager-open-file-action-verified");
       return;
     }
     const HINSTANCE result = ShellExecuteW(
