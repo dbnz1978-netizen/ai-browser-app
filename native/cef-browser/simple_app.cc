@@ -19,6 +19,7 @@
 #include "include/cef_callback.h"
 #include "include/cef_cookie.h"
 #include "include/cef_download_handler.h"
+#include "include/cef_dialog_handler.h"
 #include "include/cef_parser.h"
 #include "include/cef_request_context.h"
 #include "include/cef_values.h"
@@ -242,6 +243,58 @@ class PopupClickTask final : public CefTask {
   IMPLEMENT_REFCOUNTING(PopupClickTask);
 };
 
+class FileUploadClickTask final : public CefTask {
+ public:
+  FileUploadClickTask(CefRefPtr<CefBrowser> browser,
+                      std::filesystem::path profile_root,
+                      int profile_id)
+      : browser_(std::move(browser)),
+        profile_root_(std::move(profile_root)),
+        profile_id_(profile_id) {}
+
+  void Execute() override {
+    CEF_REQUIRE_UI_THREAD();
+    const auto host = browser_ ? browser_->GetHost() : nullptr;
+    if (!host) {
+      WriteSmokeTrace(
+          profile_root_,
+          "profile-file-upload-click-host-unavailable-" +
+              std::to_string(profile_id_));
+      return;
+    }
+
+    CefMouseEvent click = {};
+    click.x = 130;
+    click.y = 75;
+    if (!mouse_down_sent_) {
+      host->SetFocus(true);
+      host->SendMouseMoveEvent(click, false);
+      host->SendMouseClickEvent(click, MBT_LEFT, false, 1);
+      mouse_down_sent_ = true;
+      if (!CefPostDelayedTask(TID_UI, this, 80)) {
+        WriteSmokeTrace(
+            profile_root_,
+            "profile-file-upload-click-release-task-failed-" +
+                std::to_string(profile_id_));
+      }
+      return;
+    }
+
+    host->SendMouseClickEvent(click, MBT_LEFT, true, 1);
+    WriteSmokeTrace(
+        profile_root_,
+        "profile-file-upload-click-sent-" + std::to_string(profile_id_));
+  }
+
+ private:
+  CefRefPtr<CefBrowser> browser_;
+  const std::filesystem::path profile_root_;
+  const int profile_id_;
+  bool mouse_down_sent_ = false;
+
+  IMPLEMENT_REFCOUNTING(FileUploadClickTask);
+};
+
 class ProfileCookieVisitor final : public CefCookieVisitor {
  public:
   ProfileCookieVisitor(BrowserWindow* owner,
@@ -275,7 +328,8 @@ class BrowserWindow final : public CefWindowDelegate,
                             public CefDisplayHandler,
                             public CefLifeSpanHandler,
                             public CefLoadHandler,
-                            public CefDownloadHandler {
+                            public CefDownloadHandler,
+                            public CefDialogHandler {
  public:
   explicit BrowserWindow(std::wstring profile_root)
       : profile_root_(std::move(profile_root)) {}
@@ -434,6 +488,74 @@ class BrowserWindow final : public CefWindowDelegate,
   }
   CefRefPtr<CefDownloadHandler> GetDownloadHandler() override {
     return this;
+  }
+  CefRefPtr<CefDialogHandler> GetDialogHandler() override {
+    return this;
+  }
+
+  bool OnFileDialog(
+      CefRefPtr<CefBrowser> browser,
+      FileDialogMode mode,
+      const CefString& title,
+      const CefString& default_file_path,
+      const std::vector<CefString>& accept_filters,
+      const std::vector<CefString>& accept_extensions,
+      const std::vector<CefString>& accept_descriptions,
+      CefRefPtr<CefFileDialogCallback> callback) override {
+    CEF_REQUIRE_UI_THREAD();
+    UNREFERENCED_PARAMETER(title);
+    UNREFERENCED_PARAMETER(default_file_path);
+    UNREFERENCED_PARAMETER(accept_filters);
+    UNREFERENCED_PARAMETER(accept_extensions);
+    UNREFERENCED_PARAMETER(accept_descriptions);
+
+    // In normal browser use, let CEF show the native Windows file picker.
+    // CI uses one explicit, bounded fixture file to validate the upload path.
+    if (!IsFileUploadTestEnabled()) {
+      return false;
+    }
+
+    const auto fail_dialog = [this, callback](const char* reason) {
+      file_upload_test_failed_ = true;
+      WriteSmokeTrace(profile_root_, reason);
+      if (callback) {
+        callback->Cancel();
+      }
+      return true;
+    };
+
+    if (!callback) {
+      return fail_dialog("file-dialog-test-callback-missing");
+    }
+    if (FindTab(browser) != 0 ||
+        (mode != FILE_DIALOG_OPEN && mode != FILE_DIALOG_OPEN_MULTIPLE)) {
+      return fail_dialog("file-dialog-test-request-rejected");
+    }
+
+    try {
+      const auto selected_path = GetFileDialogTestPath();
+      std::error_code error;
+      if (selected_path.empty() || !selected_path.is_absolute() ||
+          selected_path.filename() != L"upload-test.bin" ||
+          !std::filesystem::is_regular_file(selected_path, error) || error) {
+        return fail_dialog("file-dialog-test-path-invalid");
+      }
+
+      error.clear();
+      const auto file_size = std::filesystem::file_size(selected_path, error);
+      if (error || file_size == 0 || file_size > 4ULL * 1024ULL * 1024ULL) {
+        return fail_dialog("file-dialog-test-file-size-invalid");
+      }
+
+      std::vector<CefString> selected_paths;
+      selected_paths.emplace_back(selected_path.wstring());
+      file_dialog_test_selected_ = true;
+      callback->Continue(selected_paths);
+      WriteSmokeTrace(profile_root_, "file-dialog-test-selected");
+      return true;
+    } catch (const std::exception&) {
+      return fail_dialog("file-dialog-test-selection-error");
+    }
   }
 
   bool CanDownload(CefRefPtr<CefBrowser> browser,
@@ -870,6 +992,34 @@ class BrowserWindow final : public CefWindowDelegate,
       }
     }
 
+    if (IsFileUploadTestEnabled()) {
+      const int index = FindTab(browser);
+      if (index == 0 && !file_upload_test_started_) {
+        const std::string loaded_url = frame->GetURL().ToString();
+        if (loaded_url == GetFileUploadTestUrl() && httpStatusCode == 200) {
+          file_upload_test_started_ = true;
+          WriteSmokeTrace(
+              profile_root_, "profile-file-upload-page-loaded-1-http-200");
+          if (!CefPostDelayedTask(
+                  TID_UI,
+                  new FileUploadClickTask(browser, profile_root_, tabs_[index].id),
+                  350)) {
+            file_upload_test_failed_ = true;
+            WriteSmokeTrace(profile_root_,
+                            "profile-file-upload-click-task-post-failed");
+            WriteSmokeReadyMarker();
+          }
+        } else if (loaded_url == GetFileUploadTestUrl()) {
+          file_upload_test_failed_ = true;
+          WriteSmokeTrace(
+              profile_root_, "profile-file-upload-page-load-failed-http-" +
+                                 std::to_string(httpStatusCode));
+          WriteSmokeReadyMarker();
+        }
+      }
+      return;
+    }
+
     if (IsDownloadTestEnabled()) {
       const int index = FindTab(browser);
       if (index == 0 && !download_test_started_) {
@@ -949,6 +1099,47 @@ class BrowserWindow final : public CefWindowDelegate,
                 std::to_string(reported_profile_id));
         CompletePopupSequenceForProfile(reported_profile_id);
       }
+      return false;
+    }
+
+    const std::string upload_prefix = "AI_BROWSER_FILE_UPLOAD_RESULT|";
+    if (text.rfind(upload_prefix, 0) == 0) {
+      const size_t filename_end = text.find('|', upload_prefix.size());
+      const int tab_index = FindTab(browser);
+      const std::string uploaded_name =
+          filename_end == std::string::npos
+              ? std::string()
+              : text.substr(upload_prefix.size(),
+                            filename_end - upload_prefix.size());
+      const std::string status_text =
+          filename_end == std::string::npos
+              ? std::string()
+              : text.substr(filename_end + 1);
+      int status_code = 0;
+      try {
+        status_code = std::stoi(status_text);
+      } catch (...) {
+        status_code = 0;
+      }
+
+      if (IsFileUploadTestEnabled() && tab_index == 0 &&
+          file_dialog_test_selected_ && uploaded_name == "upload-test.bin" &&
+          status_code == 200) {
+        file_upload_test_completed_ = true;
+        WriteSmokeTrace(profile_root_, "file-upload-test-completed");
+      } else {
+        file_upload_test_failed_ = true;
+        WriteSmokeTrace(profile_root_, "file-upload-test-result-rejected");
+      }
+      WriteSmokeReadyMarker();
+      return false;
+    }
+
+    const std::string upload_error_prefix = "AI_BROWSER_FILE_UPLOAD_ERROR|";
+    if (text.rfind(upload_error_prefix, 0) == 0) {
+      file_upload_test_failed_ = true;
+      WriteSmokeTrace(profile_root_, "file-upload-test-page-error");
+      WriteSmokeReadyMarker();
       return false;
     }
 
@@ -1647,6 +1838,26 @@ class BrowserWindow final : public CefWindowDelegate,
   static std::string GetDownloadTestUrl() {
     return "http://127.0.0.1:18767/download-payload.bin";
   }
+  static std::string GetFileUploadTestUrl() {
+    return "http://127.0.0.1:18768/file-upload-test.html";
+  }
+  static std::filesystem::path GetFileDialogTestPath() {
+    std::vector<wchar_t> buffer(32768);
+    const DWORD length = GetEnvironmentVariableW(
+        L"AI_BROWSER_CEF_FILE_DIALOG_TEST_PATH", buffer.data(),
+        static_cast<DWORD>(buffer.size()));
+    if (length == 0 || length >= buffer.size()) {
+      return {};
+    }
+    return std::filesystem::path(std::wstring(buffer.data(), length));
+  }
+  bool IsFileUploadTestEnabled() const {
+    wchar_t flag[8] = {};
+    const DWORD length = GetEnvironmentVariableW(
+        L"AI_BROWSER_CEF_FILE_UPLOAD_TEST", flag,
+        static_cast<DWORD>(sizeof(flag) / sizeof(flag[0])));
+    return IsSmokeTestEnabled() && length == 1 && flag[0] == L'1';
+  }
   bool IsDownloadTestEnabled() const {
     wchar_t flag[8] = {};
     const DWORD length = GetEnvironmentVariableW(
@@ -1741,6 +1952,10 @@ class BrowserWindow final : public CefWindowDelegate,
   }
 
   CefString GetInitialUrlForProfile(int profile_id) const {
+    if (IsFileUploadTestEnabled()) {
+      UNREFERENCED_PARAMETER(profile_id);
+      return CefString(GetFileUploadTestUrl());
+    }
     if (IsDownloadTestEnabled()) {
       return CefString(L"about:blank");
     }
@@ -2491,7 +2706,10 @@ class BrowserWindow final : public CefWindowDelegate,
          (profile_storage_test_failed_ ||
           !AllProfileStorageTestsSucceeded())) ||
         (IsDownloadTestEnabled() &&
-         (!download_test_completed_ || download_test_failed_))) {
+         (!download_test_completed_ || download_test_failed_)) ||
+        (IsFileUploadTestEnabled() &&
+         (!file_dialog_test_selected_ || !file_upload_test_completed_ ||
+          file_upload_test_failed_))) {
       return;
     }
 
@@ -2758,6 +2976,10 @@ class BrowserWindow final : public CefWindowDelegate,
   bool download_test_started_ = false;
   bool download_test_completed_ = false;
   bool download_test_failed_ = false;
+  bool file_upload_test_started_ = false;
+  bool file_dialog_test_selected_ = false;
+  bool file_upload_test_completed_ = false;
+  bool file_upload_test_failed_ = false;
   bool popup_test_failed_ = false;
   bool popup_sequence_started_ = false;
   bool popup_sequence_completed_ = false;
