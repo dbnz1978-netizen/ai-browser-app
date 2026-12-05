@@ -455,7 +455,7 @@ class BrowserWindow final : public CefWindowDelegate,
   }
 
   cef_runtime_style_t GetBrowserRuntimeStyle() override {
-    return CEF_RUNTIME_STYLE_CHROME;
+    return CEF_RUNTIME_STYLE_ALLOY;
   }
 
   bool OnPopupBrowserViewCreated(
