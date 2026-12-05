@@ -14,6 +14,7 @@
 #include <vector>
 
 #include <windows.h>
+#include <shellapi.h>
 
 #include "include/cef_browser.h"
 #include "include/cef_callback.h"
@@ -32,6 +33,7 @@
 #include "include/views/cef_label_button.h"
 #include "include/views/cef_panel.h"
 #include "include/views/cef_textfield.h"
+#include "include/views/cef_scroll_view.h"
 #include "include/views/cef_window.h"
 #include "include/internal/cef_types_wrappers.h"
 #include "include/wrapper/cef_helpers.h"
@@ -47,6 +49,13 @@ constexpr int kProfileEditorPanelId = 105;
 constexpr int kProfileSearchFieldId = 106;
 constexpr int kProfileNameFieldId = 107;
 constexpr int kProfileDescriptionFieldId = 108;
+constexpr int kDownloadsPanelId = 109;
+constexpr int kDownloadsHeaderPanelId = 110;
+constexpr int kDownloadsScrollViewId = 111;
+constexpr int kDownloadsListPanelId = 112;
+constexpr int kDownloadsTitleFieldId = 113;
+constexpr int kDownloadsEmptyFieldId = 114;
+constexpr int kDownloadRowPanelId = 115;
 
 constexpr int kBackButtonId = 10;
 constexpr int kForwardButtonId = 11;
@@ -58,6 +67,11 @@ constexpr int kProfileClearSearchButtonId = 16;
 constexpr int kProfileColorButtonId = 17;
 constexpr int kProfileSaveButtonId = 18;
 constexpr int kProfileButtonIdBase = 1000;
+constexpr int kDownloadManagerButtonId = 19;
+constexpr int kDownloadFolderButtonId = 20;
+constexpr int kDownloadManagerCloseButtonId = 21;
+constexpr int kDownloadActionButtonIdBase = 20000;
+constexpr int kDownloadInfoFieldIdBase = 40000;
 
 constexpr int kProfileMetadataSchemaVersion = 1;
 constexpr size_t kMaximumSavedProfiles = 128;
@@ -368,10 +382,59 @@ class BrowserWindow final : public CefWindowDelegate,
     navigation_bar_->SetToBoxLayout(row_settings);
     content_panel_->SetToFillLayout();
 
+    CefBoxLayoutSettings downloads_settings;
+    downloads_settings.horizontal = false;
+    downloads_settings.between_child_spacing = 4;
+    downloads_settings.default_flex = 0;
+    downloads_panel_ = CefPanel::CreatePanel(this);
+    downloads_panel_->SetID(kDownloadsPanelId);
+    downloads_panel_->SetToBoxLayout(downloads_settings);
+
+    downloads_header_panel_ = CefPanel::CreatePanel(this);
+    downloads_header_panel_->SetID(kDownloadsHeaderPanelId);
+    downloads_header_panel_->SetToBoxLayout(row_settings);
+    downloads_title_field_ = CefTextfield::CreateTextfield(this);
+    downloads_title_field_->SetID(kDownloadsTitleFieldId);
+    downloads_title_field_->SetReadOnly(true);
+    downloads_title_field_->SetText(L"Загрузки");
+    downloads_folder_button_ =
+        CreateButton(L"Открыть папку", kDownloadFolderButtonId);
+    downloads_close_button_ =
+        CreateButton(L"Скрыть", kDownloadManagerCloseButtonId);
+    downloads_header_panel_->AddChildView(downloads_title_field_);
+    downloads_header_panel_->AddChildView(downloads_folder_button_);
+    downloads_header_panel_->AddChildView(downloads_close_button_);
+    const auto downloads_header_layout =
+        downloads_header_panel_->GetLayout()->AsBoxLayout();
+    if (downloads_header_layout) {
+      downloads_header_layout->SetFlexForView(downloads_title_field_, 1);
+    }
+
+    downloads_scroll_view_ = CefScrollView::CreateScrollView(this);
+    downloads_scroll_view_->SetID(kDownloadsScrollViewId);
+    downloads_list_panel_ = CefPanel::CreatePanel(this);
+    downloads_list_panel_->SetID(kDownloadsListPanelId);
+    CefBoxLayoutSettings download_list_settings;
+    download_list_settings.horizontal = false;
+    download_list_settings.between_child_spacing = 4;
+    download_list_settings.default_flex = 0;
+    downloads_list_panel_->SetToBoxLayout(download_list_settings);
+    downloads_empty_field_ = CefTextfield::CreateTextfield(this);
+    downloads_empty_field_->SetID(kDownloadsEmptyFieldId);
+    downloads_empty_field_->SetReadOnly(true);
+    downloads_empty_field_->SetText(L"Здесь будут отображаться скачиваемые файлы");
+    downloads_list_panel_->AddChildView(downloads_empty_field_);
+    downloads_list_panel_->SetBounds(CefRect(0, 0, 1160, 44));
+    downloads_scroll_view_->SetContentView(downloads_list_panel_);
+    downloads_panel_->AddChildView(downloads_header_panel_);
+    downloads_panel_->AddChildView(downloads_scroll_view_);
+    downloads_panel_->SetVisible(false);
+
     root_panel_->AddChildView(tabs_bar_);
     root_panel_->AddChildView(profile_search_panel_);
     root_panel_->AddChildView(profile_editor_panel_);
     root_panel_->AddChildView(navigation_bar_);
+    root_panel_->AddChildView(downloads_panel_);
     root_panel_->AddChildView(content_panel_);
     root_layout->SetFlexForView(content_panel_, 1);
 
@@ -418,17 +481,22 @@ class BrowserWindow final : public CefWindowDelegate,
     address_field_->SetID(kAddressFieldId);
     address_field_->SetPlaceholderText(L"Введите адрес сайта");
     go_button_ = CreateButton(L"Перейти", kGoButtonId);
+    download_manager_button_ =
+        CreateButton(L"Загрузки (0)", kDownloadManagerButtonId);
+    download_manager_button_->SetMinimumSize(CefSize(112, 34));
 
     navigation_bar_->AddChildView(back_button_);
     navigation_bar_->AddChildView(forward_button_);
     navigation_bar_->AddChildView(reload_button_);
     navigation_bar_->AddChildView(address_field_);
     navigation_bar_->AddChildView(go_button_);
+    navigation_bar_->AddChildView(download_manager_button_);
 
     const auto navigation_layout = navigation_bar_->GetLayout()->AsBoxLayout();
     if (navigation_layout) {
       navigation_layout->SetFlexForView(address_field_, 1);
     }
+    WriteSmokeTrace(profile_root_, "download-manager-panel-initialized");
 
     // The persistent profile list is separate from the current browser
     // window. Each saved profile gets its own request context and storage path.
@@ -503,6 +571,7 @@ class BrowserWindow final : public CefWindowDelegate,
       const std::vector<CefString>& accept_descriptions,
       CefRefPtr<CefFileDialogCallback> callback) override {
     CEF_REQUIRE_UI_THREAD();
+    WriteSmokeTrace(profile_root_, "file-dialog-request-received");
     UNREFERENCED_PARAMETER(title);
     UNREFERENCED_PARAMETER(default_file_path);
     UNREFERENCED_PARAMETER(accept_filters);
@@ -591,6 +660,8 @@ class BrowserWindow final : public CefWindowDelegate,
 
       // Alloy has no implicit download UI. Always select an explicit path and
       // continue the callback instead of relying on Chrome Runtime defaults.
+      RegisterDownloadItem(download_item->GetId(), safe_name, target_path,
+                           download_item->GetURL().ToWString());
       callback->Continue(target_path.wstring(), false);
       WriteSmokeTrace(
           profile_root_,
@@ -618,15 +689,45 @@ class BrowserWindow final : public CefWindowDelegate,
       CefRefPtr<CefDownloadItemCallback> callback) override {
     CEF_REQUIRE_UI_THREAD();
     UNREFERENCED_PARAMETER(browser);
-    UNREFERENCED_PARAMETER(callback);
     if (!download_item || !download_item->IsValid()) {
       return;
     }
 
     const uint32_t download_id = download_item->GetId();
+    const std::wstring suggested_name =
+        download_item->GetSuggestedFileName().ToWString();
+    DownloadEntry* entry = EnsureDownloadEntry(
+        download_id, suggested_name,
+        download_item->GetFullPath().ToWString(),
+        download_item->GetURL().ToWString());
+    if (entry) {
+      if (callback) {
+        entry->callback = callback;
+      }
+      entry->name = suggested_name;
+      const std::wstring current_path =
+          download_item->GetFullPath().ToWString();
+      if (!current_path.empty()) {
+        entry->file_path = current_path;
+      }
+      entry->percent = download_item->GetPercentComplete();
+      entry->received_bytes = download_item->GetReceivedBytes();
+      entry->total_bytes = download_item->GetTotalBytes();
+      entry->speed = download_item->GetCurrentSpeed();
+      entry->paused = download_item->IsPaused();
+      entry->completed = download_item->IsComplete();
+      entry->canceled = download_item->IsCanceled();
+      entry->interrupted = download_item->IsInterrupted();
+      UpdateDownloadEntryRow(*entry);
+    }
     if (download_item->IsCanceled()) {
       WriteSmokeTrace(profile_root_,
                       "download-canceled-" + std::to_string(download_id));
+      if (entry) {
+        entry->canceled = true;
+        entry->paused = false;
+        UpdateDownloadEntryRow(*entry);
+      }
       if (IsDownloadTestEnabled()) {
         download_test_failed_ = true;
       }
@@ -635,17 +736,32 @@ class BrowserWindow final : public CefWindowDelegate,
     if (download_item->IsInterrupted()) {
       WriteSmokeTrace(profile_root_,
                       "download-interrupted-" + std::to_string(download_id));
+      if (entry) {
+        entry->interrupted = true;
+        entry->paused = false;
+        UpdateDownloadEntryRow(*entry);
+      }
       if (IsDownloadTestEnabled()) {
         download_test_failed_ = true;
       }
       return;
     }
 
-    const std::wstring suggested_name =
-        download_item->GetSuggestedFileName().ToWString();
     if (download_item->IsComplete()) {
       const std::filesystem::path full_path(
           download_item->GetFullPath().ToWString());
+      if (entry) {
+        entry->completed = true;
+        entry->paused = false;
+        if (!full_path.empty()) {
+          entry->file_path = full_path.wstring();
+        }
+        entry->percent = 100;
+        entry->received_bytes = download_item->GetReceivedBytes();
+        entry->total_bytes = download_item->GetTotalBytes();
+        entry->speed = 0;
+        UpdateDownloadEntryRow(*entry);
+      }
       WriteSmokeTrace(
           profile_root_,
           "download-completed-" + std::to_string(download_id) +
@@ -671,6 +787,14 @@ class BrowserWindow final : public CefWindowDelegate,
     }
 
     const int percent = download_item->GetPercentComplete();
+    if (entry) {
+      entry->percent = percent;
+      entry->received_bytes = download_item->GetReceivedBytes();
+      entry->total_bytes = download_item->GetTotalBytes();
+      entry->speed = download_item->GetCurrentSpeed();
+      entry->paused = download_item->IsPaused();
+      UpdateDownloadEntryRow(*entry);
+    }
     if (window_ && percent >= 0) {
       window_->SetTitle(
           L"AI Browser — загрузка: " + suggested_name + L" (" +
@@ -705,6 +829,16 @@ class BrowserWindow final : public CefWindowDelegate,
     profile_editor_panel_ = nullptr;
     navigation_bar_ = nullptr;
     content_panel_ = nullptr;
+    downloads_panel_ = nullptr;
+    downloads_header_panel_ = nullptr;
+    downloads_scroll_view_ = nullptr;
+    downloads_list_panel_ = nullptr;
+    downloads_title_field_ = nullptr;
+    downloads_empty_field_ = nullptr;
+    downloads_folder_button_ = nullptr;
+    downloads_close_button_ = nullptr;
+    download_manager_button_ = nullptr;
+    downloads_.clear();
     profile_search_field_ = nullptr;
     profile_find_button_ = nullptr;
     profile_clear_search_button_ = nullptr;
@@ -751,6 +885,18 @@ class BrowserWindow final : public CefWindowDelegate,
         return CefSize(420, 34);
       case kContentPanelId:
         return CefSize(1200, 650);
+      case kDownloadsPanelId:
+        return CefSize(1200, 226);
+      case kDownloadsHeaderPanelId:
+        return CefSize(1200, 42);
+      case kDownloadsScrollViewId:
+        return CefSize(1200, 176);
+      case kDownloadsTitleFieldId:
+        return CefSize(480, 34);
+      case kDownloadsEmptyFieldId:
+        return CefSize(720, 36);
+      case kDownloadRowPanelId:
+        return CefSize(1160, 44);
       default:
         return CefSize(104, 34);
     }
@@ -847,8 +993,21 @@ class BrowserWindow final : public CefWindowDelegate,
       case kGoButtonId:
         NavigateAddress();
         return;
+      case kDownloadManagerButtonId:
+        ToggleDownloadManager();
+        return;
+      case kDownloadFolderButtonId:
+        OpenDownloadFolder();
+        return;
+      case kDownloadManagerCloseButtonId:
+        SetDownloadManagerVisible(false);
+        return;
       default:
         break;
+    }
+
+    if (HandleDownloadButton(button_id)) {
+      return;
     }
 
     for (size_t i = 0; i < tabs_.size(); ++i) {
@@ -998,8 +1157,11 @@ class BrowserWindow final : public CefWindowDelegate,
         const std::string loaded_url = frame->GetURL().ToString();
         if (loaded_url == GetFileUploadTestUrl() && httpStatusCode == 200) {
           file_upload_test_started_ = true;
+          ActivateTab(index);
           WriteSmokeTrace(
               profile_root_, "profile-file-upload-page-loaded-1-http-200");
+          WriteSmokeTrace(
+              profile_root_, "profile-file-upload-tab-activated-1");
           if (!CefPostDelayedTask(
                   TID_UI,
                   new FileUploadClickTask(browser, profile_root_, tabs_[index].id),
@@ -1345,6 +1507,31 @@ class BrowserWindow final : public CefWindowDelegate,
   }
 
  private:
+  struct DownloadEntry {
+    uint32_t id = 0;
+    std::wstring name;
+    std::wstring file_path;
+    std::wstring url;
+    int percent = -1;
+    int64_t received_bytes = 0;
+    int64_t total_bytes = -1;
+    int64_t speed = 0;
+    bool paused = false;
+    bool completed = false;
+    bool canceled = false;
+    bool interrupted = false;
+    bool ui_created = false;
+    int pause_button_id = 0;
+    int cancel_button_id = 0;
+    int open_button_id = 0;
+    CefRefPtr<CefDownloadItemCallback> callback;
+    CefRefPtr<CefPanel> row_panel;
+    CefRefPtr<CefTextfield> info_field;
+    CefRefPtr<CefLabelButton> pause_button;
+    CefRefPtr<CefLabelButton> cancel_button;
+    CefRefPtr<CefLabelButton> open_button;
+  };
+
   struct Tab {
     int id = 0;
     std::wstring name;
@@ -1370,6 +1557,291 @@ class BrowserWindow final : public CefWindowDelegate,
   };
 
   static constexpr int kRootPanelId = 99;
+
+  DownloadEntry* FindDownloadEntry(uint32_t download_id) {
+    for (auto& entry : downloads_) {
+      if (entry.id == download_id) {
+        return &entry;
+      }
+    }
+    return nullptr;
+  }
+
+  DownloadEntry* EnsureDownloadEntry(uint32_t download_id,
+                                     const std::wstring& name,
+                                     const std::wstring& file_path,
+                                     const std::wstring& url) {
+    DownloadEntry* existing = FindDownloadEntry(download_id);
+    if (existing) {
+      if (existing->name.empty()) {
+        existing->name = name;
+      }
+      if (existing->file_path.empty()) {
+        existing->file_path = file_path;
+      }
+      if (existing->url.empty()) {
+        existing->url = url;
+      }
+      return existing;
+    }
+
+    DownloadEntry entry;
+    entry.id = download_id;
+    entry.name = name;
+    entry.file_path = file_path;
+    entry.url = url;
+    entry.pause_button_id = next_download_control_id_++;
+    entry.cancel_button_id = next_download_control_id_++;
+    entry.open_button_id = next_download_control_id_++;
+    downloads_.push_back(std::move(entry));
+    DownloadEntry& stored = downloads_.back();
+    CreateDownloadEntryRow(stored);
+    WriteSmokeTrace(profile_root_,
+                    "download-manager-entry-created-" +
+                        std::to_string(download_id));
+    UpdateDownloadManagerButtonLabel();
+    return &stored;
+  }
+
+  void RegisterDownloadItem(uint32_t download_id,
+                            const std::wstring& name,
+                            const std::filesystem::path& file_path,
+                            const std::wstring& url) {
+    DownloadEntry* entry =
+        EnsureDownloadEntry(download_id, name, file_path.wstring(), url);
+    if (!entry) {
+      return;
+    }
+    entry->name = name;
+    entry->file_path = file_path.wstring();
+    entry->url = url;
+    UpdateDownloadEntryRow(*entry);
+  }
+
+  void CreateDownloadEntryRow(DownloadEntry& entry) {
+    if (!downloads_list_panel_) {
+      return;
+    }
+    if (downloads_empty_field_) {
+      downloads_list_panel_->RemoveChildView(downloads_empty_field_);
+      downloads_empty_field_ = nullptr;
+    }
+
+    CefBoxLayoutSettings row_settings;
+    row_settings.horizontal = true;
+    row_settings.between_child_spacing = 6;
+    row_settings.default_flex = 0;
+    entry.row_panel = CefPanel::CreatePanel(this);
+    entry.row_panel->SetID(kDownloadRowPanelId);
+    entry.row_panel->SetToBoxLayout(row_settings);
+    entry.info_field = CefTextfield::CreateTextfield(this);
+    entry.info_field->SetID(next_download_info_field_id_++);
+    entry.info_field->SetReadOnly(true);
+    entry.pause_button =
+        CreateButton(L"Пауза", entry.pause_button_id);
+    entry.cancel_button =
+        CreateButton(L"Отмена", entry.cancel_button_id);
+    entry.open_button =
+        CreateButton(L"Открыть", entry.open_button_id);
+    entry.row_panel->AddChildView(entry.info_field);
+    entry.row_panel->AddChildView(entry.pause_button);
+    entry.row_panel->AddChildView(entry.cancel_button);
+    entry.row_panel->AddChildView(entry.open_button);
+    const auto row_layout = entry.row_panel->GetLayout()->AsBoxLayout();
+    if (row_layout) {
+      row_layout->SetFlexForView(entry.info_field, 1);
+    }
+    downloads_list_panel_->AddChildView(entry.row_panel);
+    entry.ui_created = true;
+    UpdateDownloadsListBounds();
+    WriteSmokeTrace(profile_root_,
+                    "download-manager-row-rendered-" +
+                        std::to_string(entry.id));
+  }
+
+  void UpdateDownloadsListBounds() {
+    if (!downloads_list_panel_) {
+      return;
+    }
+    const int row_count =
+        std::max(1, static_cast<int>(downloads_.size()));
+    downloads_list_panel_->SetBounds(
+        CefRect(0, 0, 1160, row_count * 48));
+    downloads_list_panel_->Layout();
+    if (downloads_panel_) {
+      downloads_panel_->Layout();
+    }
+    if (root_panel_) {
+      root_panel_->Layout();
+    }
+  }
+
+  static std::wstring FormatDownloadBytes(int64_t bytes) {
+    if (bytes < 0) {
+      return L"неизвестно";
+    }
+    if (bytes < 1024) {
+      return std::to_wstring(bytes) + L" Б";
+    }
+    if (bytes < 1024 * 1024) {
+      return std::to_wstring(bytes / 1024) + L" КБ";
+    }
+    if (bytes < 1024LL * 1024LL * 1024LL) {
+      return std::to_wstring(bytes / (1024LL * 1024LL)) + L" МБ";
+    }
+    return std::to_wstring(bytes / (1024LL * 1024LL * 1024LL)) + L" ГБ";
+  }
+
+  void UpdateDownloadEntryRow(DownloadEntry& entry) {
+    if (!entry.row_panel) {
+      CreateDownloadEntryRow(entry);
+    }
+    std::wstring status = entry.name.empty() ? L"Файл" : entry.name;
+    if (entry.canceled) {
+      status = L"Отменено · " + status;
+    } else if (entry.interrupted) {
+      status = L"Прервано · " + status;
+    } else if (entry.completed) {
+      status = L"Готово · " + status + L" · " +
+               FormatDownloadBytes(entry.received_bytes);
+    } else if (entry.paused) {
+      status = L"Пауза · " + status + L" · " +
+               FormatDownloadBytes(entry.received_bytes);
+    } else {
+      status = L"Загрузка · " + status;
+      if (entry.percent >= 0) {
+        status += L" · " + std::to_wstring(entry.percent) + L"%";
+      }
+      status += L" · " + FormatDownloadBytes(entry.received_bytes) +
+                L" / " + FormatDownloadBytes(entry.total_bytes);
+      if (entry.speed > 0) {
+        status += L" · " + FormatDownloadBytes(entry.speed) + L"/с";
+      }
+    }
+
+    if (entry.info_field) {
+      entry.info_field->SetText(status);
+    }
+    const bool finished =
+        entry.completed || entry.canceled || entry.interrupted;
+    if (entry.pause_button) {
+      entry.pause_button->SetText(entry.paused ? L"Продолжить" : L"Пауза");
+      entry.pause_button->SetEnabled(!finished && entry.callback != nullptr);
+    }
+    if (entry.cancel_button) {
+      entry.cancel_button->SetEnabled(!finished && entry.callback != nullptr);
+    }
+    if (entry.open_button) {
+      entry.open_button->SetEnabled(entry.completed &&
+                                    !entry.file_path.empty());
+    }
+    UpdateDownloadManagerButtonLabel();
+    if (downloads_list_panel_) {
+      downloads_list_panel_->Layout();
+    }
+  }
+
+  void UpdateDownloadManagerButtonLabel() {
+    const std::wstring label =
+        L"Загрузки (" + std::to_wstring(downloads_.size()) + L")";
+    if (download_manager_button_) {
+      download_manager_button_->SetText(label);
+    }
+    if (downloads_title_field_) {
+      downloads_title_field_->SetText(label);
+    }
+  }
+
+  void SetDownloadManagerVisible(bool visible) {
+    if (!downloads_panel_) {
+      return;
+    }
+    downloads_panel_->SetVisible(visible);
+    if (root_panel_) {
+      root_panel_->Layout();
+    }
+  }
+
+  void ToggleDownloadManager() {
+    if (downloads_panel_) {
+      SetDownloadManagerVisible(!downloads_panel_->IsVisible());
+    }
+  }
+
+  void OpenDownloadFolder() {
+    try {
+      const auto directory = GetDownloadRoot();
+      std::filesystem::create_directories(directory);
+      const HINSTANCE result = ShellExecuteW(
+          nullptr, L"open", directory.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+      if (reinterpret_cast<INT_PTR>(result) <= 32 && downloads_title_field_) {
+        downloads_title_field_->SetText(L"Не удалось открыть папку загрузок");
+      }
+    } catch (const std::exception&) {
+      if (downloads_title_field_) {
+        downloads_title_field_->SetText(L"Ошибка доступа к папке загрузок");
+      }
+    }
+  }
+
+  void OpenDownloadedFile(const DownloadEntry& entry) {
+    if (entry.file_path.empty()) {
+      return;
+    }
+    std::error_code error;
+    const std::filesystem::path path(entry.file_path);
+    if (!std::filesystem::is_regular_file(path, error) || error) {
+      if (entry.info_field) {
+        entry.info_field->SetText(L"Файл больше не найден: " + entry.name);
+      }
+      return;
+    }
+    const HINSTANCE result = ShellExecuteW(
+        nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (reinterpret_cast<INT_PTR>(result) <= 32 && entry.info_field) {
+      entry.info_field->SetText(L"Не удалось открыть файл: " + entry.name);
+    }
+  }
+
+  bool HandleDownloadButton(int button_id) {
+    CEF_REQUIRE_UI_THREAD();
+    for (auto& entry : downloads_) {
+      if (button_id == entry.pause_button_id) {
+        if (entry.callback &&
+            !entry.completed && !entry.canceled && !entry.interrupted) {
+          if (entry.paused) {
+            entry.callback->Resume();
+            WriteSmokeTrace(profile_root_,
+                            "download-resume-requested-" +
+                                std::to_string(entry.id));
+          } else {
+            entry.callback->Pause();
+            WriteSmokeTrace(profile_root_,
+                            "download-pause-requested-" +
+                                std::to_string(entry.id));
+          }
+        }
+        return true;
+      }
+      if (button_id == entry.cancel_button_id) {
+        if (entry.callback &&
+            !entry.completed && !entry.canceled && !entry.interrupted) {
+          entry.callback->Cancel();
+          WriteSmokeTrace(profile_root_,
+                          "download-cancel-requested-" +
+                              std::to_string(entry.id));
+        }
+        return true;
+      }
+      if (button_id == entry.open_button_id) {
+        if (entry.completed) {
+          OpenDownloadedFile(entry);
+        }
+        return true;
+      }
+    }
+    return false;
+  }
 
   CefRefPtr<CefLabelButton> CreateButton(const CefString& text, int id) {
     auto button = CefLabelButton::CreateLabelButton(this, text);
@@ -2988,7 +3460,10 @@ class BrowserWindow final : public CefWindowDelegate,
   std::vector<std::pair<int, int>> popup_browser_profiles_;
   int profile_editor_color_index_ = 0;
   int next_profile_id_ = 3;
+  int next_download_control_id_ = kDownloadActionButtonIdBase;
+  int next_download_info_field_id_ = kDownloadInfoFieldIdBase;
   std::vector<ProfileMetadata> profile_metadata_;
+  std::vector<DownloadEntry> downloads_;
   CefRefPtr<CefWindow> window_;
   CefRefPtr<CefPanel> root_panel_;
   CefRefPtr<CefPanel> tabs_bar_;
@@ -2996,6 +3471,15 @@ class BrowserWindow final : public CefWindowDelegate,
   CefRefPtr<CefPanel> profile_editor_panel_;
   CefRefPtr<CefPanel> navigation_bar_;
   CefRefPtr<CefPanel> content_panel_;
+  CefRefPtr<CefPanel> downloads_panel_;
+  CefRefPtr<CefPanel> downloads_header_panel_;
+  CefRefPtr<CefScrollView> downloads_scroll_view_;
+  CefRefPtr<CefPanel> downloads_list_panel_;
+  CefRefPtr<CefTextfield> downloads_title_field_;
+  CefRefPtr<CefTextfield> downloads_empty_field_;
+  CefRefPtr<CefLabelButton> downloads_folder_button_;
+  CefRefPtr<CefLabelButton> downloads_close_button_;
+  CefRefPtr<CefLabelButton> download_manager_button_;
   CefRefPtr<CefLabelButton> back_button_;
   CefRefPtr<CefLabelButton> forward_button_;
   CefRefPtr<CefLabelButton> reload_button_;
