@@ -4,10 +4,12 @@ import {
   WebContentsView,
   dialog,
   ipcMain,
+  Menu,
+  clipboard,
   session,
   shell
 } from "electron";
-import type { IpcMainInvokeEvent } from "electron";
+import type { IpcMainInvokeEvent, MenuItemConstructorOptions } from "electron";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -540,6 +542,133 @@ function safePageNavigation(event: Electron.Event, url: string): void {
   }
 }
 
+function openContextTarget(tab: TabRecord, url: string): void {
+  try {
+    openTabInSession(tab.sessionId, url);
+  } catch (error) {
+    tab.errorMessage = error instanceof Error ? error.message : String(error);
+    publishState();
+  }
+}
+
+function registerPageContextMenu(tab: TabRecord, contents: Electron.WebContents): void {
+  contents.on("context-menu", (event, params) => {
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      return;
+    }
+
+    event.preventDefault();
+    const items: MenuItemConstructorOptions[] = [];
+    const addSeparator = (): void => {
+      if (items.length > 0) {
+        items.push({ type: "separator" });
+      }
+    };
+
+    const linkUrl = typeof params.linkURL === "string" && isAllowedPageUrl(params.linkURL)
+      ? params.linkURL
+      : "";
+    const imageUrl = params.mediaType === "image" &&
+        typeof params.srcURL === "string" &&
+        isAllowedPageUrl(params.srcURL)
+      ? params.srcURL
+      : "";
+
+    if (linkUrl) {
+      items.push({
+        label: "Открыть ссылку в новой вкладке",
+        click: () => openContextTarget(tab, linkUrl)
+      });
+      items.push({
+        label: "Копировать адрес ссылки",
+        click: () => clipboard.writeText(linkUrl)
+      });
+    }
+
+    if (imageUrl) {
+      addSeparator();
+      items.push({
+        label: "Открыть изображение в новой вкладке",
+        click: () => openContextTarget(tab, imageUrl)
+      });
+      items.push({
+        label: "Сохранить изображение как…",
+        click: () => {
+          if (!contents.isDestroyed()) {
+            contents.downloadURL(imageUrl);
+          }
+        }
+      });
+      items.push({
+        label: "Копировать адрес изображения",
+        click: () => clipboard.writeText(imageUrl)
+      });
+      items.push({
+        label: "Копировать изображение",
+        click: () => {
+          if (!contents.isDestroyed()) {
+            contents.copyImageAt(params.x, params.y);
+          }
+        }
+      });
+    }
+
+    if (params.isEditable) {
+      addSeparator();
+      items.push({ label: "Вырезать", role: "cut" });
+      items.push({ label: "Копировать", role: "copy" });
+      items.push({ label: "Вставить", role: "paste" });
+      items.push({ label: "Выделить всё", role: "selectAll" });
+    } else if (typeof params.selectionText === "string" && params.selectionText.trim()) {
+      addSeparator();
+      items.push({ label: "Копировать", role: "copy" });
+      const selectedText = params.selectionText.trim().slice(0, 500);
+      items.push({
+        label: "Искать выделенное в Google",
+        click: () => openContextTarget(
+          tab,
+          "https://www.google.com/search?q=" + encodeURIComponent(selectedText)
+        )
+      });
+    }
+
+    addSeparator();
+    items.push({
+      label: "Назад",
+      enabled: contents.canGoBack(),
+      click: () => {
+        if (!contents.isDestroyed() && contents.canGoBack()) {
+          contents.goBack();
+        }
+      }
+    });
+    items.push({
+      label: "Вперёд",
+      enabled: contents.canGoForward(),
+      click: () => {
+        if (!contents.isDestroyed() && contents.canGoForward()) {
+          contents.goForward();
+        }
+      }
+    });
+    items.push({
+      label: "Обновить страницу",
+      click: () => {
+        if (!contents.isDestroyed()) {
+          contents.reload();
+        }
+      }
+    });
+
+    const menu = Menu.buildFromTemplate(items);
+    menu.popup({
+      window: mainWindow,
+      x: Math.max(0, params.x),
+      y: Math.max(HEADER_HEIGHT, params.y + HEADER_HEIGHT)
+    });
+  });
+}
+
 function createPageView(tab: TabRecord): WebContentsView {
   if (tab.view && !tab.view.webContents.isDestroyed()) {
     return tab.view;
@@ -663,6 +792,7 @@ function createPageView(tab: TabRecord): WebContentsView {
   tab.view = view;
 
   const contents = view.webContents;
+  registerPageContextMenu(tab, contents);
   contents.setWindowOpenHandler((details) => {
     const popupUrl = details.url;
 
