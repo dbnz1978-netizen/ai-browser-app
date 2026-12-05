@@ -739,6 +739,7 @@ jobs:
             Remove-Item Env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY -ErrorAction SilentlyContinue
             Remove-Item Env:AI_BROWSER_CEF_STORAGE_TEST_MODE -ErrorAction SilentlyContinue
             Remove-Item Env:AI_BROWSER_CEF_STORAGE_TEST_URL -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_NAVIGATION_TEST_URL -ErrorAction SilentlyContinue
             if ($process) {
               $process.Refresh()
               if (-not $process.HasExited) { & "$env:WINDIR/System32/taskkill.exe" /PID $process.Id /T /F | Out-Null }
@@ -1093,6 +1094,62 @@ jobs:
             if ($process.ExitCode -ne 0) { throw "Sandbox bootstrap exited with code $($process.ExitCode)." }
             Write-Host "[CEF-SANDBOX] Bootstrap passed: sandbox_info received, three independent profiles initialized, and CEF shut down cleanly."
             Write-Host "[CEF-SANDBOX] Renderer child process observed=$rendererSeen"
+
+            Write-Host "[CEF-HTTPS] Starting public HTTPS navigation test in three isolated profiles."
+            $navigationProfileRoot = Join-Path $env:TEMP "ai-browser-cef-navigation-profile"
+            $navigationTrace = Join-Path $navigationProfileRoot "cef-smoke.trace"
+            Remove-Item -LiteralPath $navigationProfileRoot -Recurse -Force -ErrorAction SilentlyContinue
+            New-Item -ItemType Directory -Force -Path $navigationProfileRoot | Out-Null
+            $env:AI_BROWSER_CEF_PROFILE_ROOT = $navigationProfileRoot
+            $env:AI_BROWSER_CEF_SMOKE_TEST = "1"
+            $env:AI_BROWSER_CEF_SMOKE_DYNAMIC_TABS = "1"
+            Remove-Item Env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_STORAGE_TEST_MODE -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_STORAGE_TEST_URL -ErrorAction SilentlyContinue
+            $env:AI_BROWSER_CEF_NAVIGATION_TEST_URL = "https://example.com/"
+            $process = Start-Process -FilePath $exe -WorkingDirectory $output -PassThru
+            $navigationReady = $false
+            $navigationRequired = @(
+              "profile-navigation-loaded-1-http-200",
+              "profile-navigation-loaded-2-http-200",
+              "profile-navigation-loaded-3-http-200"
+            )
+            for ($attempt = 0; $attempt -lt 90; $attempt++) {
+              Start-Sleep -Seconds 1
+              if (Test-Path -LiteralPath $navigationTrace -PathType Leaf) {
+                $navigationContent = Get-Content -LiteralPath $navigationTrace -Raw
+                $navigationReady = $true
+                foreach ($required in $navigationRequired) {
+                  if ($navigationContent -notmatch [regex]::Escape($required)) {
+                    $navigationReady = $false
+                    break
+                  }
+                }
+                if ($navigationReady) { break }
+              }
+              $process.Refresh()
+              if ($process.HasExited) { break }
+            }
+            if (-not $navigationReady) {
+              if (Test-Path -LiteralPath $navigationTrace -PathType Leaf) {
+                Get-Content -LiteralPath $navigationTrace -Tail 100 | Write-Host
+              }
+              if (Test-Path -LiteralPath $output/data/user-data/cef-prototype/cef.log -PathType Leaf) {
+                Get-Content -LiteralPath $output/data/user-data/cef-prototype/cef.log -Tail 80 | Write-Host
+              }
+              throw "Public HTTPS navigation did not return HTTP 200 in all three isolated profiles."
+            }
+            Write-Host "[CEF-HTTPS] All three independent CEF profiles loaded https://example.com/ with HTTP 200."
+            $process.Refresh()
+            if (-not $process.HasExited -and -not $process.CloseMainWindow()) {
+              throw "Could not request graceful close after public HTTPS navigation."
+            }
+            if (-not $process.HasExited -and -not $process.WaitForExit(30000)) {
+              throw "CEF did not close cleanly after public HTTPS navigation."
+            }
+            if ($process.ExitCode -ne 0) {
+              throw "CEF HTTPS navigation smoke test exited with code $($process.ExitCode)."
+            }
           }
           finally {
             Remove-Item Env:AI_BROWSER_CEF_SMOKE_TEST -ErrorAction SilentlyContinue
