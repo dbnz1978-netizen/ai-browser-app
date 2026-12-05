@@ -4,16 +4,19 @@ import {
   WebContentsView,
   dialog,
   ipcMain,
+  Menu,
+  clipboard,
   session,
   shell
 } from "electron";
-import type { IpcMainInvokeEvent } from "electron";
+import type { IpcMainInvokeEvent, MenuItemConstructorOptions } from "electron";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { normalizeNavigationInput, isAllowedPageUrl, isAllowedPopupUrl } from "../shared/navigation";
 import { getDownloadOrigin, sanitizeDownloadFilename } from "../shared/download-utils";
+import { buildPageContextMenuModel } from "../shared/page-context-menu";
 import { parseBrowserState } from "../shared/state";
 import {
   BROWSER_STATE_SCHEMA,
@@ -540,6 +543,141 @@ function safePageNavigation(event: Electron.Event, url: string): void {
   }
 }
 
+function openContextTarget(tab: TabRecord, url: string): void {
+  try {
+    openTabInSession(tab.sessionId, url);
+  } catch (error) {
+    tab.errorMessage = error instanceof Error ? error.message : String(error);
+    publishState();
+  }
+}
+
+function registerPageContextMenu(tab: TabRecord, contents: Electron.WebContents): void {
+  contents.on("context-menu", (event, params) => {
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      return;
+    }
+
+    event.preventDefault();
+    const model = buildPageContextMenuModel({
+      linkUrl: params.linkURL,
+      sourceUrl: params.srcURL,
+      mediaType: params.mediaType,
+      isEditable: params.isEditable,
+      selectionText: params.selectionText,
+      editFlags: params.editFlags,
+      canGoBack: contents.canGoBack(),
+      canGoForward: contents.canGoForward()
+    });
+
+    const roleByCommand = {
+      undo: "undo",
+      redo: "redo",
+      cut: "cut",
+      copy: "copy",
+      paste: "paste",
+      delete: "delete",
+      "select-all": "selectAll"
+    } as const;
+
+    const items: MenuItemConstructorOptions[] = model.map((entry) => {
+      if (entry.kind === "separator") {
+        return { type: "separator" };
+      }
+
+      const menuItem: MenuItemConstructorOptions = {
+        label: entry.label,
+        ...(entry.enabled === undefined ? {} : { enabled: entry.enabled })
+      };
+
+      switch (entry.id) {
+        case "open-link":
+        case "open-image":
+          menuItem.click = () => {
+            if (entry.target) {
+              openContextTarget(tab, entry.target);
+            }
+          };
+          break;
+        case "copy-link":
+        case "copy-image-url":
+          menuItem.click = () => {
+            if (entry.target) {
+              clipboard.writeText(entry.target);
+            }
+          };
+          break;
+        case "save-link":
+        case "save-image":
+          menuItem.click = () => {
+            if (!contents.isDestroyed() && entry.target) {
+              contents.downloadURL(entry.target);
+            }
+          };
+          break;
+        case "copy-image":
+          menuItem.click = () => {
+            if (!contents.isDestroyed()) {
+              contents.copyImageAt(params.x, params.y);
+            }
+          };
+          break;
+        case "undo":
+        case "redo":
+        case "cut":
+        case "copy":
+        case "paste":
+        case "delete":
+        case "select-all":
+          menuItem.role = roleByCommand[entry.id];
+          break;
+        case "search-selection":
+          menuItem.click = () => {
+            if (entry.target) {
+              openContextTarget(
+                tab,
+                "https://www.google.com/search?q=" + encodeURIComponent(entry.target)
+              );
+            }
+          };
+          break;
+        case "back":
+          menuItem.click = () => {
+            if (!contents.isDestroyed() && contents.canGoBack()) {
+              contents.goBack();
+            }
+          };
+          break;
+        case "forward":
+          menuItem.click = () => {
+            if (!contents.isDestroyed() && contents.canGoForward()) {
+              contents.goForward();
+            }
+          };
+          break;
+        case "reload":
+          menuItem.click = () => {
+            if (!contents.isDestroyed()) {
+              contents.reload();
+            }
+          };
+          break;
+      }
+
+      return menuItem;
+    });
+
+    const menu = Menu.buildFromTemplate(items);
+    menu.popup({
+      window: mainWindow,
+      frame: params.frame ?? undefined,
+      sourceType: params.menuSourceType,
+      x: Math.max(0, params.x),
+      y: Math.max(HEADER_HEIGHT, params.y + HEADER_HEIGHT)
+    });
+  });
+}
+
 function createPageView(tab: TabRecord): WebContentsView {
   if (tab.view && !tab.view.webContents.isDestroyed()) {
     return tab.view;
@@ -663,6 +801,7 @@ function createPageView(tab: TabRecord): WebContentsView {
   tab.view = view;
 
   const contents = view.webContents;
+  registerPageContextMenu(tab, contents);
   contents.setWindowOpenHandler((details) => {
     const popupUrl = details.url;
 
