@@ -782,6 +782,7 @@ jobs:
           $trace = Join-Path $profileRoot "cef-smoke.trace"
           $serverLog = Join-Path $env:TEMP "ai-browser-cef-download-server.log"
           $serverErrorLog = Join-Path $env:TEMP "ai-browser-cef-download-server-error.log"
+          $serverScript = Join-Path $env:TEMP "ai-browser-cef-download-server.py"
           $payloadPath = Join-Path $siteRoot "download-payload.bin"
           $downloadedPath = Join-Path $downloadRoot "download-payload.bin"
           $server = $null
@@ -799,9 +800,64 @@ jobs:
           $expectedHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $payloadPath).Hash
           $expectedLength = (Get-Item -LiteralPath $payloadPath).Length
 
+          $downloadServerScript = @'
+          import sys
+          import time
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          from urllib.parse import urlsplit
+
+          payload_path = sys.argv[1]
+          CONTROL_LENGTH = 16 * 1024 * 1024
+          CONTROL_CHUNK = b"ai-browser-download-controls-" * 512
+
+          class Handler(BaseHTTPRequestHandler):
+              def log_message(self, fmt, *args):
+                  pass
+
+              def do_GET(self):
+                  path = urlsplit(self.path).path
+                  if path == "/download-payload.bin":
+                      with open(payload_path, "rb") as source:
+                          data = source.read()
+                      self.send_response(200)
+                      self.send_header("Content-Type", "application/octet-stream")
+                      self.send_header("Content-Disposition", 'attachment; filename="download-payload.bin"')
+                      self.send_header("Content-Length", str(len(data)))
+                      self.end_headers()
+                      self.wfile.write(data)
+                      return
+
+                  if path == "/download-controls.bin":
+                      self.send_response(200)
+                      self.send_header("Content-Type", "application/octet-stream")
+                      self.send_header("Content-Disposition", 'attachment; filename="download-controls.bin"')
+                      self.send_header("Content-Length", str(CONTROL_LENGTH))
+                      self.end_headers()
+                      remaining = CONTROL_LENGTH
+                      while remaining > 0:
+                          chunk = CONTROL_CHUNK[:min(len(CONTROL_CHUNK), remaining)]
+                          try:
+                              self.wfile.write(chunk)
+                              self.wfile.flush()
+                          except (BrokenPipeError, ConnectionResetError, OSError):
+                              return
+                          remaining -= len(chunk)
+                          time.sleep(0.01)
+                      return
+
+                  self.send_error(404)
+
+          ThreadingHTTPServer(("127.0.0.1", 18767), Handler).serve_forever()
+          '@
+          [System.IO.File]::WriteAllText(
+            $serverScript,
+            $downloadServerScript,
+            [System.Text.UTF8Encoding]::new($false)
+          )
+
           try {
             $server = Start-Process -FilePath "python" -ArgumentList @(
-              "-m", "http.server", "18767", "--bind", "127.0.0.1", "--directory", $siteRoot
+              $serverScript, $payloadPath
             ) -PassThru -WindowStyle Hidden -RedirectStandardOutput $serverLog -RedirectStandardError $serverErrorLog
             $serverReady = $false
             for ($attempt = 0; $attempt -lt 30; $attempt++) {
@@ -820,6 +876,7 @@ jobs:
             $env:AI_BROWSER_CEF_SMOKE_DYNAMIC_TABS = "1"
             $env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY = "1"
             $env:AI_BROWSER_CEF_DOWNLOAD_TEST = "1"
+            $env:AI_BROWSER_CEF_DOWNLOAD_CONTROLS_TEST = "1"
             $env:AI_BROWSER_CEF_DOWNLOAD_ROOT = $downloadRoot
             Remove-Item Env:AI_BROWSER_CEF_COOKIE_TEST_MODE -ErrorAction SilentlyContinue
             Remove-Item Env:AI_BROWSER_CEF_STORAGE_TEST_MODE -ErrorAction SilentlyContinue
@@ -858,7 +915,15 @@ jobs:
               "download-manager-row-rendered-",
               "download-started-",
               "download-completed-",
-              "download-test-completed"
+              "download-test-completed",
+              "download-manager-controls-secondary-requested",
+              "download-manager-controls-pause-requested",
+              "download-manager-controls-paused",
+              "download-manager-controls-resume-requested",
+              "download-manager-controls-resumed",
+              "download-manager-controls-cancel-requested",
+              "download-manager-controls-cancelled",
+              "download-manager-controls-verified"
             )) {
               if ($downloadTrace -notmatch [regex]::Escape($required)) {
                 throw "Download trace is missing required marker: $required"
@@ -876,6 +941,7 @@ jobs:
             if ($process.ExitCode -ne 0) { throw "CEF download smoke test exited with code $($process.ExitCode)." }
             Write-Host "[CEF-DOWNLOAD] File saved; length=$actualLength; SHA-256=$actualHash."
             Write-Host "[CEF-DOWNLOAD] Explicit download callback, progress, completion and portable destination passed."
+            Write-Host "[CEF-DOWNLOAD] Pause, resume and cancel buttons invoked the CEF download callbacks successfully."
           }
           finally {
             Remove-Item Env:AI_BROWSER_CEF_SMOKE_TEST -ErrorAction SilentlyContinue
@@ -883,6 +949,7 @@ jobs:
             Remove-Item Env:AI_BROWSER_CEF_SMOKE_DYNAMIC_TABS -ErrorAction SilentlyContinue
             Remove-Item Env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY -ErrorAction SilentlyContinue
             Remove-Item Env:AI_BROWSER_CEF_DOWNLOAD_TEST -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_DOWNLOAD_CONTROLS_TEST -ErrorAction SilentlyContinue
             Remove-Item Env:AI_BROWSER_CEF_DOWNLOAD_ROOT -ErrorAction SilentlyContinue
             Remove-Item Env:AI_BROWSER_CEF_COOKIE_TEST_MODE -ErrorAction SilentlyContinue
             Remove-Item Env:AI_BROWSER_CEF_STORAGE_TEST_MODE -ErrorAction SilentlyContinue
@@ -899,6 +966,7 @@ jobs:
               $server.Refresh()
               if (-not $server.HasExited) { & "$env:WINDIR/System32/taskkill.exe" /PID $server.Id /T /F | Out-Null }
             }
+            Remove-Item -LiteralPath $serverScript -Force -ErrorAction SilentlyContinue
           }
 
       - name: Verify native file selection and upload in isolated CEF profile
