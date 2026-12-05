@@ -1,6 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
-import type { BrowserSnapshot, BrowserTab, SessionDetails } from "../shared/types";
+import type {
+  BrowserSnapshot,
+  BrowserTab,
+  FindInPageOptions,
+  FindInPageResult,
+  SessionDetails
+} from "../shared/types";
+import { formatZoomPercent, nextZoomFactor } from "../shared/browser-controls";
 import { MAX_TABS, SESSION_COLORS } from "../shared/types";
 
 const EMPTY_STATE: BrowserSnapshot = {
@@ -43,6 +50,10 @@ function App() {
   const [sessionEditorOpen, setSessionEditorOpen] = useState(false);
   const [sessionListOpen, setSessionListOpen] = useState(false);
   const [downloadsOpen, setDownloadsOpen] = useState(false);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [findMatchCase, setFindMatchCase] = useState(false);
+  const [findResult, setFindResult] = useState<FindInPageResult | null>(null);
   const [sessionDraft, setSessionDraft] = useState<SessionDetails>({
     sessionName: "",
     sessionDescription: "",
@@ -50,6 +61,7 @@ function App() {
   });
   const [operationError, setOperationError] = useState("");
   const addressRef = useRef<HTMLInputElement>(null);
+  const findInputRef = useRef<HTMLInputElement>(null);
 
   const activeTab = snapshot.tabs.find((tab) => tab.id === snapshot.activeTabId);
   const visibleSessions = useMemo(() => {
@@ -113,11 +125,81 @@ function App() {
   }, [activeTab?.id, activeTab?.url, activeTab?.title]);
 
   useEffect(() => {
+    const unsubscribeResult = window.browser.onFindInPageResult((result) => {
+      if (result.tabId === activeTab?.id) {
+        setFindResult(result);
+      }
+    });
+    const unsubscribeRequest = window.browser.onFindRequested((tabId) => {
+      if (tabId !== activeTab?.id) {
+        return;
+      }
+      setFindResult(null);
+      setFindOpen(true);
+      setDownloadsOpen(false);
+      setSessionListOpen(false);
+    });
+
+    return () => {
+      unsubscribeResult();
+      unsubscribeRequest();
+    };
+  }, [activeTab?.id]);
+
+  useEffect(() => {
+    if (findOpen) {
+      findInputRef.current?.focus();
+      findInputRef.current?.select();
+    }
+  }, [findOpen]);
+
+  useEffect(() => {
+    setFindResult(null);
+    if (findOpen && activeTab && findQuery.trim()) {
+      void window.browser.findInPage(activeTab.id, findQuery, {
+        forward: true,
+        findNext: true,
+        matchCase: findMatchCase
+      });
+    }
+  }, [activeTab?.id]);
+
+  useEffect(() => {
     function handleShortcuts(event: globalThis.KeyboardEvent) {
       const target = event.target as HTMLElement | null;
       const isTyping = target instanceof HTMLInputElement ||
         target instanceof HTMLTextAreaElement ||
         Boolean(target?.isContentEditable);
+
+      if (event.ctrlKey && event.key.toLowerCase() === "f") {
+        event.preventDefault();
+        openFindBar();
+        return;
+      }
+
+      if (event.ctrlKey && event.key === "0" && activeTab) {
+        event.preventDefault();
+        void runOperation(() => window.browser.setZoomFactor(activeTab.id, 1));
+        return;
+      }
+
+      if (event.ctrlKey && (event.key === "+" || (event.key === "=" && event.shiftKey)) && activeTab) {
+        event.preventDefault();
+        void runOperation(() => window.browser.setZoomFactor(
+          activeTab.id,
+          nextZoomFactor(activeTab.zoomFactor, 1)
+        ));
+        return;
+      }
+
+      if (event.ctrlKey && (event.key === "-" || event.key === "_") && activeTab) {
+        event.preventDefault();
+        void runOperation(() => window.browser.setZoomFactor(
+          activeTab.id,
+          nextZoomFactor(activeTab.zoomFactor, -1)
+        ));
+        return;
+      }
 
       if (event.ctrlKey && event.key.toLowerCase() === "l") {
         event.preventDefault();
@@ -166,6 +248,50 @@ function App() {
       await operation();
     } catch (error) {
       setOperationError(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  function openFindBar() {
+    setSessionListOpen(false);
+    setDownloadsOpen(false);
+    setFindResult(null);
+    setFindOpen(true);
+  }
+
+  function closeFindBar() {
+    setFindOpen(false);
+    setFindQuery("");
+    setFindResult(null);
+    if (activeTab) {
+      void runOperation(() => window.browser.stopFindInPage(activeTab.id));
+    }
+  }
+
+  function searchPage(query: string, options: FindInPageOptions) {
+    setFindResult(null);
+    if (activeTab) {
+      void runOperation(() => window.browser.findInPage(activeTab.id, query, options));
+    }
+  }
+
+  function moveFind(forward: boolean) {
+    if (!activeTab || !findQuery.trim()) {
+      return;
+    }
+    searchPage(findQuery, {
+      forward,
+      findNext: false,
+      matchCase: findMatchCase
+    });
+  }
+
+  function handleFindKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      moveFind(!event.shiftKey);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      closeFindBar();
     }
   }
 
@@ -356,22 +482,104 @@ function App() {
             ↻
           </button>
 
-          <form className="address-form" onSubmit={submitAddress}>
-            <span className="address-lock" aria-hidden="true">⌕</span>
-            <input
-              ref={addressRef}
-              className="address-input"
-              type="text"
-              value={address}
-              onChange={(event) => setAddress(event.target.value)}
-              onKeyDown={handleAddressKeyDown}
-              placeholder="Введите адрес сайта или поисковый запрос"
-              spellCheck={false}
-              aria-label="Адрес сайта или поисковый запрос"
-            />
-            {activeTab?.isLoading ? <span className="loading-indicator" /> : null}
-            <button className="go-button" type="submit">Перейти</button>
-          </form>
+          {findOpen ? (
+            <div className="find-in-page-form" role="search" aria-label="Поиск по странице">
+              <input
+                ref={findInputRef}
+                className="find-in-page-input"
+                type="search"
+                value={findQuery}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setFindQuery(value);
+                  searchPage(value, { forward: true, findNext: true, matchCase: findMatchCase });
+                }}
+                onKeyDown={handleFindKeyDown}
+                placeholder="Найти на странице"
+                aria-label="Текст для поиска на странице"
+                spellCheck={false}
+              />
+              <span className="find-in-page-count" aria-live="polite">
+                {findResult?.finalUpdate
+                  ? (findResult.matches > 0
+                    ? `${findResult.activeMatchOrdinal} из ${findResult.matches}`
+                    : "Не найдено")
+                  : ""}
+              </span>
+              <button
+                className={"find-option-button" + (findMatchCase ? " active" : "")}
+                type="button"
+                onClick={() => {
+                  const nextValue = !findMatchCase;
+                  setFindMatchCase(nextValue);
+                  searchPage(findQuery, { forward: true, findNext: true, matchCase: nextValue });
+                }}
+                title="Учитывать регистр"
+                aria-label="Учитывать регистр"
+                aria-pressed={findMatchCase}
+              >
+                Aa
+              </button>
+              <button
+                className="find-option-button"
+                type="button"
+                onClick={() => moveFind(false)}
+                disabled={!findQuery.trim()}
+                title="Предыдущее совпадение"
+                aria-label="Предыдущее совпадение"
+              >
+                ↑
+              </button>
+              <button
+                className="find-option-button"
+                type="button"
+                onClick={() => moveFind(true)}
+                disabled={!findQuery.trim()}
+                title="Следующее совпадение"
+                aria-label="Следующее совпадение"
+              >
+                ↓
+              </button>
+              <button
+                className="find-close-button"
+                type="button"
+                onClick={closeFindBar}
+                title="Закрыть поиск"
+                aria-label="Закрыть поиск"
+              >
+                ×
+              </button>
+            </div>
+          ) : (
+            <>
+              <form className="address-form" onSubmit={submitAddress}>
+                <span className="address-lock" aria-hidden="true">⌕</span>
+                <input
+                  ref={addressRef}
+                  className="address-input"
+                  type="text"
+                  value={address}
+                  onChange={(event) => setAddress(event.target.value)}
+                  onKeyDown={handleAddressKeyDown}
+                  placeholder="Введите адрес сайта или поисковый запрос"
+                  spellCheck={false}
+                  aria-label="Адрес сайта или поисковый запрос"
+                />
+                {activeTab?.isLoading ? <span className="loading-indicator" /> : null}
+                <button className="go-button" type="submit">Перейти</button>
+              </form>
+              <button
+                className="find-toggle-button"
+                type="button"
+                onClick={openFindBar}
+                disabled={!activeTab?.url}
+                title="Найти на странице (Ctrl+F)"
+                aria-label="Найти на странице"
+              >
+                Найти
+              </button>
+            </>
+          )}
 
           <button
             className="session-settings-button"
@@ -382,6 +590,35 @@ function App() {
           >
             Аккаунт
           </button>
+          <div className="zoom-controls" aria-label="Масштаб страницы">
+            <button
+              className="zoom-button"
+              type="button"
+              disabled={!activeTab || activeTab.zoomFactor <= 0.25}
+              onClick={() => activeTab && void runOperation(() =>
+                window.browser.setZoomFactor(activeTab.id, nextZoomFactor(activeTab.zoomFactor, -1))
+              )}
+              title="Уменьшить масштаб (Ctrl+-)"
+              aria-label="Уменьшить масштаб"
+            >
+              −
+            </button>
+            <span className="zoom-percent" aria-live="polite">
+              {formatZoomPercent(activeTab?.zoomFactor ?? 1)}
+            </span>
+            <button
+              className="zoom-button"
+              type="button"
+              disabled={!activeTab || activeTab.zoomFactor >= 5}
+              onClick={() => activeTab && void runOperation(() =>
+                window.browser.setZoomFactor(activeTab.id, nextZoomFactor(activeTab.zoomFactor, 1))
+              )}
+              title="Увеличить масштаб (Ctrl++)"
+              aria-label="Увеличить масштаб"
+            >
+              +
+            </button>
+          </div>
         </div>
       </header>
 
