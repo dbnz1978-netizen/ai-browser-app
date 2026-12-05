@@ -18,6 +18,7 @@
 #include "include/cef_browser.h"
 #include "include/cef_callback.h"
 #include "include/cef_cookie.h"
+#include "include/cef_download_handler.h"
 #include "include/cef_parser.h"
 #include "include/cef_request_context.h"
 #include "include/cef_values.h"
@@ -273,7 +274,8 @@ class BrowserWindow final : public CefWindowDelegate,
                             public CefClient,
                             public CefDisplayHandler,
                             public CefLifeSpanHandler,
-                            public CefLoadHandler {
+                            public CefLoadHandler,
+                            public CefDownloadHandler {
  public:
   explicit BrowserWindow(std::wstring profile_root)
       : profile_root_(std::move(profile_root)) {}
@@ -429,6 +431,134 @@ class BrowserWindow final : public CefWindowDelegate,
 
   CefRefPtr<CefLoadHandler> GetLoadHandler() override {
     return this;
+  }
+  CefRefPtr<CefDownloadHandler> GetDownloadHandler() override {
+    return this;
+  }
+
+  bool CanDownload(CefRefPtr<CefBrowser> browser,
+                   const CefString& url,
+                   const CefString& request_method) override {
+    CEF_REQUIRE_UI_THREAD();
+    UNREFERENCED_PARAMETER(browser);
+    UNREFERENCED_PARAMETER(url);
+    UNREFERENCED_PARAMETER(request_method);
+    return true;
+  }
+
+  bool OnBeforeDownload(
+      CefRefPtr<CefBrowser> browser,
+      CefRefPtr<CefDownloadItem> download_item,
+      const CefString& suggested_name,
+      CefRefPtr<CefBeforeDownloadCallback> callback) override {
+    CEF_REQUIRE_UI_THREAD();
+    UNREFERENCED_PARAMETER(browser);
+    if (!callback || !download_item || !download_item->IsValid()) {
+      if (IsDownloadTestEnabled()) {
+        download_test_failed_ = true;
+      }
+      WriteSmokeTrace(profile_root_, "download-start-rejected-invalid-callback");
+      return true;
+    }
+
+    try {
+      const auto download_root = GetDownloadRoot();
+      std::filesystem::create_directories(download_root);
+      const auto safe_name = SanitizeDownloadFileName(suggested_name);
+      const auto target_path = GetUniqueDownloadPath(download_root, safe_name);
+
+      // Alloy has no implicit download UI. Always select an explicit path and
+      // continue the callback instead of relying on Chrome Runtime defaults.
+      callback->Continue(target_path.wstring(), false);
+      WriteSmokeTrace(
+          profile_root_,
+          "download-started-" + std::to_string(download_item->GetId()) +
+              "-" + target_path.filename().string());
+      if (window_) {
+        window_->SetTitle(L"AI Browser — загрузка: " + safe_name);
+      }
+      return true;
+    } catch (const std::exception& error) {
+      if (IsDownloadTestEnabled()) {
+        download_test_failed_ = true;
+      }
+      WriteSmokeTrace(
+          profile_root_,
+          std::string("download-target-error-") + error.what());
+      // The callback is intentionally not executed; CEF cancels the download.
+      return true;
+    }
+  }
+
+  void OnDownloadUpdated(
+      CefRefPtr<CefBrowser> browser,
+      CefRefPtr<CefDownloadItem> download_item,
+      CefRefPtr<CefDownloadItemCallback> callback) override {
+    CEF_REQUIRE_UI_THREAD();
+    UNREFERENCED_PARAMETER(browser);
+    UNREFERENCED_PARAMETER(callback);
+    if (!download_item || !download_item->IsValid()) {
+      return;
+    }
+
+    const uint32_t download_id = download_item->GetId();
+    if (download_item->IsCanceled()) {
+      WriteSmokeTrace(profile_root_,
+                      "download-canceled-" + std::to_string(download_id));
+      if (IsDownloadTestEnabled()) {
+        download_test_failed_ = true;
+      }
+      return;
+    }
+    if (download_item->IsInterrupted()) {
+      WriteSmokeTrace(profile_root_,
+                      "download-interrupted-" + std::to_string(download_id));
+      if (IsDownloadTestEnabled()) {
+        download_test_failed_ = true;
+      }
+      return;
+    }
+
+    const std::wstring suggested_name =
+        download_item->GetSuggestedFileName().ToWString();
+    if (download_item->IsComplete()) {
+      const std::filesystem::path full_path(
+          download_item->GetFullPath().ToWString());
+      WriteSmokeTrace(
+          profile_root_,
+          "download-completed-" + std::to_string(download_id) +
+              "-" + full_path.filename().string());
+      if (window_) {
+        window_->SetTitle(L"AI Browser — загрузка завершена: " +
+                          suggested_name);
+      }
+      if (IsDownloadTestEnabled()) {
+        const auto expected_path =
+            (GetDownloadRoot() / L"download-payload.bin").lexically_normal();
+        if (full_path.empty() ||
+            full_path.lexically_normal() != expected_path) {
+          download_test_failed_ = true;
+          WriteSmokeTrace(profile_root_, "download-test-path-mismatch");
+        } else {
+          download_test_completed_ = true;
+          WriteSmokeTrace(profile_root_, "download-test-completed");
+          WriteSmokeReadyMarker();
+        }
+      }
+      return;
+    }
+
+    const int percent = download_item->GetPercentComplete();
+    if (window_ && percent >= 0) {
+      window_->SetTitle(
+          L"AI Browser — загрузка: " + suggested_name + L" (" +
+          std::to_wstring(percent) + L"%)");
+    }
+    WriteSmokeTrace(
+        profile_root_,
+        "download-progress-" + std::to_string(download_id) +
+            "-" + std::to_string(percent) + "-received-" +
+            std::to_string(download_item->GetReceivedBytes()));
   }
 
   void OnWindowCreated(CefRefPtr<CefWindow> window) override {
@@ -738,6 +868,16 @@ class BrowserWindow final : public CefWindowDelegate,
         }
         return;
       }
+    }
+
+    if (IsDownloadTestEnabled()) {
+      const int index = FindTab(browser);
+      if (index == 0 && !download_test_started_) {
+        download_test_started_ = true;
+        browser->GetHost()->StartDownload(GetDownloadTestUrl());
+        WriteSmokeTrace(profile_root_, "profile-download-requested-1");
+      }
+      return;
     }
 
     if (GetNavigationTestUrl().empty()) {
@@ -1504,12 +1644,103 @@ class BrowserWindow final : public CefWindowDelegate,
                ? requested
                : std::string();
   }
+  static std::string GetDownloadTestUrl() {
+    return "http://127.0.0.1:18767/download-payload.bin";
+  }
+  bool IsDownloadTestEnabled() const {
+    wchar_t flag[8] = {};
+    const DWORD length = GetEnvironmentVariableW(
+        L"AI_BROWSER_CEF_DOWNLOAD_TEST", flag,
+        static_cast<DWORD>(sizeof(flag) / sizeof(flag[0])));
+    return IsSmokeTestEnabled() && length == 1 && flag[0] == L'1';
+  }
+  std::filesystem::path GetDownloadRoot() const {
+    if (IsSmokeTestEnabled()) {
+      std::vector<wchar_t> buffer(32768);
+      const DWORD length = GetEnvironmentVariableW(
+          L"AI_BROWSER_CEF_DOWNLOAD_ROOT", buffer.data(),
+          static_cast<DWORD>(buffer.size()));
+      if (length > 0 && length < buffer.size()) {
+        return std::filesystem::path(
+            std::wstring(buffer.data(), length));
+      }
+    }
+    // profile_root_ is <app>/data/session-data/cef-profiles/root.
+    return profile_root_.parent_path().parent_path().parent_path() /
+           L"downloads";
+  }
+  static std::wstring SanitizeDownloadFileName(
+      const CefString& suggested_name) {
+    std::wstring name =
+        std::filesystem::path(suggested_name.ToWString()).filename().wstring();
+    const std::wstring invalid = L"<>:\"/\\|?*";
+    for (auto& character : name) {
+      if (character < 0x20 || invalid.find(character) != std::wstring::npos) {
+        character = L'_';
+      }
+    }
+    while (!name.empty() && (name.back() == L'.' || name.back() == L' ')) {
+      name.pop_back();
+    }
+    if (name.empty() || name == L"." || name == L"..") {
+      name = L"download";
+    }
+
+    std::wstring stem = std::filesystem::path(name).stem().wstring();
+    std::transform(stem.begin(), stem.end(), stem.begin(),
+                   [](wchar_t value) {
+                     return static_cast<wchar_t>(std::towupper(value));
+                   });
+    const bool reserved_name =
+        stem == L"CON" || stem == L"PRN" || stem == L"AUX" || stem == L"NUL" ||
+        (stem.size() == 4 &&
+         (stem.rfind(L"COM", 0) == 0 || stem.rfind(L"LPT", 0) == 0) &&
+         stem[3] >= L'1' && stem[3] <= L'9');
+    if (reserved_name) {
+      name.insert(name.begin(), L'_');
+    }
+    return name;
+  }
+  static std::filesystem::path GetUniqueDownloadPath(
+      const std::filesystem::path& directory,
+      const std::wstring& file_name) {
+    const std::filesystem::path requested(file_name);
+    std::filesystem::path candidate = directory / requested;
+    std::error_code error;
+    if (std::filesystem::exists(candidate, error)) {
+      for (unsigned int suffix = 1; suffix <= 9999; ++suffix) {
+        const std::wstring numbered =
+            requested.stem().wstring() + L" (" +
+            std::to_wstring(suffix) + L")" +
+            requested.extension().wstring();
+        candidate = directory / numbered;
+        error.clear();
+        const bool exists = std::filesystem::exists(candidate, error);
+        if (error) {
+          throw std::runtime_error(
+              "Could not inspect download destination.");
+        }
+        if (!exists) {
+          return candidate;
+        }
+      }
+      throw std::runtime_error(
+          "No unused download filename is available.");
+    }
+    if (error) {
+      throw std::runtime_error("Could not inspect download destination.");
+    }
+    return candidate;
+  }
   bool IsStorageTestEnabled() const {
     const std::string mode = GetStorageTestMode();
     return mode == "write" || mode == "verify";
   }
 
   CefString GetInitialUrlForProfile(int profile_id) const {
+    if (IsDownloadTestEnabled()) {
+      return CefString(L"about:blank");
+    }
     if (IsStorageTestEnabled()) {
       const std::string base_url = GetStorageTestBaseUrl();
       if (base_url.rfind("http://127.0.0.1:", 0) != 0 &&
@@ -2255,7 +2486,9 @@ class BrowserWindow final : public CefWindowDelegate,
          (!profile_manager_smoke_completed_ || profile_manager_smoke_failed_)) ||
         (IsStorageTestEnabled() &&
          (profile_storage_test_failed_ ||
-          !AllProfileStorageTestsSucceeded()))) {
+          !AllProfileStorageTestsSucceeded())) ||
+        (IsDownloadTestEnabled() &&
+         (!download_test_completed_ || download_test_failed_))) {
       return;
     }
 
@@ -2519,6 +2752,9 @@ class BrowserWindow final : public CefWindowDelegate,
   bool profile_manager_smoke_completed_ = false;
   bool profile_manager_smoke_failed_ = false;
   bool profile_storage_test_failed_ = false;
+  bool download_test_started_ = false;
+  bool download_test_completed_ = false;
+  bool download_test_failed_ = false;
   bool popup_test_failed_ = false;
   bool popup_sequence_started_ = false;
   bool popup_sequence_completed_ = false;
