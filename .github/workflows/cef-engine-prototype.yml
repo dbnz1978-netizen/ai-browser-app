@@ -1234,6 +1234,7 @@ jobs:
               $popupRequired += "profile-popup-context-verified-$profileId"
               $popupRequired += "profile-popup-loaded-$profileId-http-200"
               $popupRequired += "profile-popup-opener-returned-$profileId"
+              if ($profileId -eq 3) { $popupRequired += "profile-popup-sequence-completed" }
             }
             $popupReady = $false
             for ($attempt = 0; $attempt -lt 90; $attempt++) {
