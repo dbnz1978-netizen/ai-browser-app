@@ -190,3 +190,37 @@ https://github.com/dbnz1978-netizen/ai-browser-app/actions/runs/47518706187
 ### Что всё ещё не подтверждено
 
 Автоматический smoke-test не выполняет вход в реальные аккаунты. Остаются ручные проверки ChatGPT, DeepSeek и Google/OAuth, интерактивного UI и реального пользовательского потока загрузки/выбора файлов, разрешений сайтов, длительной работы, потребления RAM/CPU и переноса папки с профилями на USB/другой компьютер. CEF остаётся отдельной экспериментальной веткой; `main` и Preview 10 не менялись.
+
+
+## Явная обработка скачиваний и повторный production sandbox (5 декабря 2026)
+
+Windows x64 workflow **№108** завершился со статусом `success` на коммите `f976a47a2e83789eea81f1cf22cef22c7d7b8317`:
+https://github.com/dbnz1978-netizen/ai-browser-app/actions/runs/47527276726
+
+В `BrowserWindow` добавлен явный `CefDownloadHandler`:
+- `GetDownloadHandler()` возвращает обработчик для Alloy BrowserView;
+- `CanDownload()` разрешает пользовательский запрос на скачивание;
+- `OnBeforeDownload()` формирует явный путь назначения и продолжает CEF callback с `show_dialog=false`;
+- `OnDownloadUpdated()` отслеживает прогресс, завершение, отмену и прерывание;
+- имя файла очищается от недопустимых для Windows символов и зарезервированных имён устройств; при совпадении выбирается свободное имя с суффиксом;
+- пользовательские загрузки направляются в переносимую папку `<app>/data/downloads`; в CI используется отдельный временный каталог.
+
+**Проверка фактической загрузки:** workflow поднимает локальный HTTP-origin и скачивает детерминированный бинарный файл размером **16 384 байта**. После завершения проверяются наличие файла, точный размер и SHA-256 исходного и полученного файлов. В run №108 зафиксирован хэш:
+`F35C5E086EC277E666632129B34FE2611190AFF65D37BD29C6BD17F3FA734115`.
+CI также требует маркеры запроса, начала, завершения и успешного окончания загрузки.
+
+В том же run №108 все прежние проверки прошли повторно: три независимых профиля и их cookies после перезапуска, резервное восстановление списка профилей, storage isolation, production Authenticode, `CefScopedLibraryLoader` в main/subprocess/renderer, ненулевой `sandbox_info`, renderer child process, HTTPS HTTP 200 в трёх профилях и последовательный popup для каждого профиля.
+
+Фактические строки заключительного sandbox-теста:
+- `Renderer loader ready=True; local storage probe ready=True`;
+- `Renderer child process observed=True; descendants=12`;
+- loader summary: `main=True signatures=True subprocess=True renderer-process-before-loader=True renderer-loader=True`;
+- `Bootstrap passed: sandbox_info received, three independent profiles initialized, and CEF shut down cleanly.`;
+- `[CEF-HTTPS] All three independent CEF profiles loaded https://example.com/ with HTTP 200.`;
+- `[CEF-POPUP] Each popup kept its opener profile RequestContext and returned a same-origin message.`.
+
+### Ограничения текущей реализации загрузок
+
+Это первая рабочая реализация без отдельной панели загрузок и без пользовательского диалога «Сохранить как»: файл автоматически сохраняется в `data/downloads`, а прогресс пока отражается в заголовке окна. CI подтвердил обработчик и фактическую запись файла, но не полноценный пользовательский интерфейс менеджера загрузок и не тесты больших/прерванных загрузок.
+
+**Статус:** production sandbox и загрузка файлов прошли Windows CI. Проверки реальной авторизации сайтов, пользовательского file chooser, длительной работы и переноса на USB/другой ПК по-прежнему не выполнены. `main` и Preview 10 не менялись.
