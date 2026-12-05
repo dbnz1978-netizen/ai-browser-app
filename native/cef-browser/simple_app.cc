@@ -930,8 +930,13 @@ class BrowserWindow final : public CefWindowDelegate,
     tab->cookie_flush_completed = true;
     WriteSmokeTrace(profile_root_,
                     "profile-cookie-flushed-" + std::to_string(profile_id));
-    if (tabs_[0].cookie_flush_completed && tabs_[1].cookie_flush_completed) {
+    if (!tabs_.empty() &&
+        std::all_of(tabs_.begin(), tabs_.end(),
+                    [](const Tab& item) { return item.cookie_flush_completed; })) {
       cookie_flow_complete_ = true;
+      WriteSmokeTrace(
+          profile_root_,
+          "cookie-write-flushed-" + std::to_string(tabs_.size()) + "-profiles");
       WriteSmokeTrace(profile_root_, "cookie-write-flushed");
       CreateBrowserViewsWhenContextsReady();
     }
@@ -950,14 +955,22 @@ class BrowserWindow final : public CefWindowDelegate,
                         ? "profile-cookie-verified-" + std::to_string(profile_id)
                         : "profile-cookie-value-mismatch-" +
                               std::to_string(profile_id));
-    if (tabs_[0].cookie_visit_completed && tabs_[1].cookie_visit_completed) {
-      cookie_test_failed_ =
-          !tabs_[0].cookie_operation_succeeded ||
-          !tabs_[1].cookie_operation_succeeded;
+    if (!tabs_.empty() &&
+        std::all_of(tabs_.begin(), tabs_.end(),
+                    [](const Tab& item) { return item.cookie_visit_completed; })) {
+      cookie_test_failed_ = std::any_of(
+          tabs_.begin(), tabs_.end(),
+          [](const Tab& item) { return !item.cookie_operation_succeeded; });
       cookie_flow_complete_ = !cookie_test_failed_;
-      WriteSmokeTrace(profile_root_,
-                      cookie_flow_complete_ ? "cookie-persistence-verified"
-                                            : "cookie-persistence-verification-failed");
+      WriteSmokeTrace(
+          profile_root_,
+          cookie_flow_complete_
+              ? "cookie-persistence-verified-" +
+                    std::to_string(tabs_.size()) + "-profiles"
+              : "cookie-persistence-verification-failed");
+      if (cookie_flow_complete_) {
+        WriteSmokeTrace(profile_root_, "cookie-persistence-verified");
+      }
       CreateBrowserViewsWhenContextsReady();
     }
   }
@@ -1530,7 +1543,7 @@ class BrowserWindow final : public CefWindowDelegate,
   }
 
   static std::string ExpectedCookieValue(int profile_id) {
-    return profile_id == 1 ? "ai-browser-account-1" : "ai-browser-account-2";
+    return "ai-browser-account-" + std::to_string(profile_id);
   }
 
   bool IsSmokeTestEnabled() const {
@@ -1543,15 +1556,18 @@ class BrowserWindow final : public CefWindowDelegate,
 
   bool AllProfilesCookieSet() const {
     return tabs_.size() >= 2 &&
-           tabs_[0].cookie_set_completed && tabs_[1].cookie_set_completed &&
-           tabs_[0].cookie_operation_succeeded &&
-           tabs_[1].cookie_operation_succeeded;
+           std::all_of(tabs_.begin(), tabs_.end(),
+                       [](const Tab& item) {
+                         return item.cookie_set_completed &&
+                                item.cookie_operation_succeeded;
+                       });
   }
 
   void StartCookiePersistenceTestIfReady() {
     CEF_REQUIRE_UI_THREAD();
     if (cookie_test_started_ || tabs_.size() < 2 ||
-        !tabs_[0].cookie_manager_ready || !tabs_[1].cookie_manager_ready) {
+        !std::all_of(tabs_.begin(), tabs_.end(),
+                     [](const Tab& item) { return item.cookie_manager_ready; })) {
       return;
     }
     cookie_test_started_ = true;
@@ -1560,8 +1576,7 @@ class BrowserWindow final : public CefWindowDelegate,
     if (mode == "write") {
       const char cookie_name[] = "ai_browser_session_probe";
       const CefString cookie_url = L"https://example.com/";
-      for (size_t i = 0; i < 2; ++i) {
-        auto& tab = tabs_[i];
+      for (auto& tab : tabs_) {
         CefCookie cookie;
         const std::string expected_value = ExpectedCookieValue(tab.id);
         CefString(&cookie.name).FromASCII(cookie_name);
@@ -1583,8 +1598,7 @@ class BrowserWindow final : public CefWindowDelegate,
     if (mode == "verify") {
       const std::string cookie_name = "ai_browser_session_probe";
       const CefString cookie_url = L"https://example.com/";
-      for (size_t i = 0; i < 2; ++i) {
-        auto& tab = tabs_[i];
+      for (auto& tab : tabs_) {
         const bool accepted = tab.cookie_manager->VisitUrlCookies(
             cookie_url, true,
             new ProfileCookieVisitor(this, tab.id, cookie_name,
@@ -1609,8 +1623,7 @@ class BrowserWindow final : public CefWindowDelegate,
   }
 
   void FlushProfileCookieStores() {
-    for (size_t i = 0; i < 2; ++i) {
-      auto& tab = tabs_[i];
+    for (auto& tab : tabs_) {
       if (!tab.cookie_manager->FlushStore(
               new ProfileCookieFlushCallback(this, tab.id))) {
         cookie_test_failed_ = true;
@@ -2097,14 +2110,14 @@ class BrowserWindow final : public CefWindowDelegate,
 
     if (IsSmokeTestEnabled() && !cookie_flow_complete_) {
       if (!cookie_managers_requested_) {
-        // The cookie persistence probe intentionally targets the two seed
-        // profiles. Additional profiles are created after this test completes.
-        if (tabs_.size() < 2) {
+        // Wait until every saved profile has an initialized RequestContext.
+        // On the first run this is the two seed profiles; after a restart the
+        // persisted third profile is included in the cookie verification.
+        if (tabs_.size() < 2 || !AreAllProfileContextsReady()) {
           return;
         }
         cookie_managers_requested_ = true;
-        for (size_t i = 0; i < 2; ++i) {
-          auto& tab = tabs_[i];
+        for (auto& tab : tabs_) {
           tab.cookie_manager = tab.request_context->GetCookieManager(
               new ProfileCookieManagerReadyCallback(this, tab.id));
           if (!tab.cookie_manager) {
