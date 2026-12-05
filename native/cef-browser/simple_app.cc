@@ -412,7 +412,9 @@ class BrowserWindow final : public CefWindowDelegate,
       downloads_header_layout->SetFlexForView(downloads_title_field_, 1);
     }
 
-    downloads_scroll_view_ = CefScrollView::CreateScrollView(this);
+    downloads_scroll_view_ = CefScrollView::CreateScrollView(
+        static_cast<CefViewDelegate*>(
+            static_cast<CefWindowDelegate*>(this)));
     downloads_scroll_view_->SetID(kDownloadsScrollViewId);
     downloads_list_panel_ = CefPanel::CreatePanel(this);
     downloads_list_panel_->SetID(kDownloadsListPanelId);
