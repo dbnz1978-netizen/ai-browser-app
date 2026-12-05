@@ -22,6 +22,7 @@
 #include "include/cef_request_context.h"
 #include "include/cef_values.h"
 #include "include/cef_request_context_handler.h"
+#include "include/cef_task.h"
 #include "include/views/cef_browser_view.h"
 #include "include/views/cef_box_layout.h"
 #include "include/views/cef_fill_layout.h"
@@ -186,6 +187,58 @@ class ProfileCookieFlushCallback final : public CefCompletionCallback {
   BrowserWindow* const owner_;
   const int profile_id_;
   IMPLEMENT_REFCOUNTING(ProfileCookieFlushCallback);
+};
+
+class PopupClickTask final : public CefTask {
+ public:
+  PopupClickTask(CefRefPtr<CefBrowser> browser,
+                 std::filesystem::path profile_root,
+                 int profile_id)
+      : browser_(std::move(browser)),
+        profile_root_(std::move(profile_root)),
+        profile_id_(profile_id) {}
+
+  void Execute() override {
+    CEF_REQUIRE_UI_THREAD();
+    const auto host = browser_ ? browser_->GetHost() : nullptr;
+    if (!host) {
+      WriteSmokeTrace(
+          profile_root_,
+          "profile-popup-click-host-unavailable-" +
+              std::to_string(profile_id_));
+      return;
+    }
+
+    CefMouseEvent click = {};
+    click.x = 130;
+    click.y = 75;
+    if (!mouse_down_sent_) {
+      host->SetFocus(true);
+      host->SendMouseMoveEvent(click, false);
+      host->SendMouseClickEvent(click, MBT_LEFT, false, 1);
+      mouse_down_sent_ = true;
+      if (!CefPostDelayedTask(TID_UI, this, 80)) {
+        WriteSmokeTrace(
+            profile_root_,
+            "profile-popup-click-release-task-failed-" +
+                std::to_string(profile_id_));
+      }
+      return;
+    }
+
+    host->SendMouseClickEvent(click, MBT_LEFT, true, 1);
+    WriteSmokeTrace(
+        profile_root_,
+        "profile-popup-click-sent-" + std::to_string(profile_id_));
+  }
+
+ private:
+  CefRefPtr<CefBrowser> browser_;
+  const std::filesystem::path profile_root_;
+  const int profile_id_;
+  bool mouse_down_sent_ = false;
+
+  IMPLEMENT_REFCOUNTING(PopupClickTask);
 };
 
 class ProfileCookieVisitor final : public CefCookieVisitor {
@@ -2281,15 +2334,17 @@ class BrowserWindow final : public CefWindowDelegate,
     }
 
     popup_waiting_profile_id_ = tab.id;
-    CefMouseEvent click = {};
-    click.x = 130;
-    click.y = 75;
-    host->SetFocus(true);
-    host->SendMouseMoveEvent(click, false);
-    host->SendMouseClickEvent(click, MBT_LEFT, false, 1);
-    host->SendMouseClickEvent(click, MBT_LEFT, true, 1);
-    WriteSmokeTrace(profile_root_,
-                    "profile-popup-click-sent-" + std::to_string(tab.id));
+    WriteSmokeTrace(
+        profile_root_,
+        "profile-popup-tab-activated-" + std::to_string(tab.id));
+    if (!CefPostDelayedTask(
+            TID_UI, new PopupClickTask(browser, profile_root_, tab.id), 250)) {
+      popup_test_failed_ = true;
+      WriteSmokeTrace(
+          profile_root_,
+          "profile-popup-click-task-post-failed-" +
+              std::to_string(tab.id));
+    }
   }
 
   void CompletePopupSequenceForProfile(int profile_id) {
