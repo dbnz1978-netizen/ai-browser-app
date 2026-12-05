@@ -594,6 +594,30 @@ class BrowserWindow final : public CefWindowDelegate,
     }
   }
 
+  void OnLoadEnd(CefRefPtr<CefBrowser> browser,
+                CefRefPtr<CefFrame> frame,
+                int httpStatusCode) override {
+    CEF_REQUIRE_UI_THREAD();
+    if (GetNavigationTestUrl().empty() || !browser || !frame ||
+        !frame->IsMain()) {
+      return;
+    }
+
+    const int index = FindTab(browser);
+    if (index < 0 || index >= static_cast<int>(tabs_.size())) {
+      WriteSmokeTrace(profile_root_,
+                      "navigation-load-end-unmatched-browser-http-" +
+                          std::to_string(httpStatusCode));
+      return;
+    }
+
+    const std::string loaded_url = frame->GetURL().ToString();
+    WriteSmokeTrace(
+        profile_root_,
+        "profile-navigation-loaded-" + std::to_string(tabs_[index].id) +
+            "-http-" + std::to_string(httpStatusCode) + "-url-" +
+            loaded_url);
+  }
   bool OnConsoleMessage(CefRefPtr<CefBrowser> browser,
                         cef_log_severity_t level,
                         const CefString& message,
@@ -1252,26 +1276,43 @@ class BrowserWindow final : public CefWindowDelegate,
     return std::string(url, length);
   }
 
+  static std::string GetNavigationTestUrl() {
+    char url[256] = {};
+    const DWORD length = GetEnvironmentVariableA(
+        "AI_BROWSER_CEF_NAVIGATION_TEST_URL", url,
+        static_cast<DWORD>(sizeof(url)));
+    if (length == 0 || length >= sizeof(url)) {
+      return {};
+    }
+    const std::string requested(url, length);
+    // Keep this CI-only probe pinned to a single public, non-authenticated
+    // HTTPS origin. Never accept arbitrary URLs from the environment.
+    return requested == "https://example.com/" ? requested : std::string();
+  }
   bool IsStorageTestEnabled() const {
     const std::string mode = GetStorageTestMode();
     return mode == "write" || mode == "verify";
   }
 
   CefString GetInitialUrlForProfile(int profile_id) const {
-    if (!IsStorageTestEnabled()) {
-      return CefString(L"about:blank");
+    if (IsStorageTestEnabled()) {
+      const std::string base_url = GetStorageTestBaseUrl();
+      if (base_url.rfind("http://127.0.0.1:", 0) != 0 &&
+          base_url.rfind("http://localhost:", 0) != 0) {
+        return CefString(L"about:blank");
+      }
+      const std::string separator =
+          base_url.find('?') == std::string::npos ? "?" : "&";
+      return CefString(base_url + separator + "mode=" + GetStorageTestMode() +
+                       "&profile=" + std::to_string(profile_id));
     }
-    const std::string base_url = GetStorageTestBaseUrl();
-    if (base_url.rfind("http://127.0.0.1:", 0) != 0 &&
-        base_url.rfind("http://localhost:", 0) != 0) {
-      return CefString(L"about:blank");
-    }
-    const std::string separator =
-        base_url.find('?') == std::string::npos ? "?" : "&";
-    return CefString(base_url + separator + "mode=" + GetStorageTestMode() +
-                     "&profile=" + std::to_string(profile_id));
-  }
 
+    const std::string navigation_url = GetNavigationTestUrl();
+    if (!navigation_url.empty()) {
+      return CefString(navigation_url);
+    }
+    return CefString(L"about:blank");
+  }
   bool AllProfileStorageTestsSucceeded() const {
     return !tabs_.empty() &&
            std::all_of(tabs_.begin(), tabs_.end(),
