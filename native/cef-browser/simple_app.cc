@@ -697,7 +697,6 @@ class BrowserWindow final : public CefWindowDelegate,
       CefRefPtr<CefDownloadItem> download_item,
       CefRefPtr<CefDownloadItemCallback> callback) override {
     CEF_REQUIRE_UI_THREAD();
-    UNREFERENCED_PARAMETER(browser);
     if (!download_item || !download_item->IsValid()) {
       return;
     }
@@ -812,7 +811,9 @@ class BrowserWindow final : public CefWindowDelegate,
         window_->SetTitle(L"AI Browser — загрузка завершена: " +
                           suggested_name);
       }
-      if (IsDownloadTestEnabled()) {
+      if (IsDownloadTestEnabled() &&
+          (download_controls_primary_id_ == 0 ||
+           download_id == download_controls_primary_id_)) {
         const auto expected_path =
             (GetDownloadRoot() / L"download-payload.bin").lexically_normal();
         if (full_path.empty() ||
@@ -824,6 +825,12 @@ class BrowserWindow final : public CefWindowDelegate,
           WriteSmokeTrace(profile_root_, "download-test-completed");
           WriteSmokeReadyMarker();
         }
+      }
+      if (IsDownloadControlsTestEnabled() &&
+          download_id != download_controls_primary_id_) {
+        download_controls_test_failed_ = true;
+        WriteSmokeTrace(profile_root_,
+                        "download-manager-controls-unexpected-completion");
       }
       if (IsDownloadControlsTestEnabled() &&
           download_id == download_controls_primary_id_ &&
