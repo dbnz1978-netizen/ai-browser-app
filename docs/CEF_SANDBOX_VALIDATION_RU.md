@@ -125,3 +125,32 @@
 Повторный запуск attempt 2 завершился с теми же признаками. Отдельный probe `47494732110` также был повторён: Windows и Ubuntu jobs обе завершились с `runner_id = 0` и `steps = []`.
 
 Итак, проблема не ограничивается CEF workflow и не является особенностью `windows-2022`: обычный PR Windows CI и обе платформы probe не получают hosted runner. Через доступные GitHub API поля точную аккаунтную/инфраструктурную причину установить нельзя. Контекстное меню поэтому остаётся в draft PR и не переносится в `main`, пока Windows CI не отработает успешно.
+
+## Успешная проверка CEF и строгой песочницы (5 декабря 2026)
+
+После восстановления GitHub-hosted runners повторно выполнен CEF workflow на Windows x64.
+
+**Основной интеграционный прогон:** run `47494247318`, attempt 3, commit `ec8a518ddce4e5742a82ff97ea2583e1b9a41eac` — `success`. Успешно завершились:
+- CMake-конфигурация и компиляция CEF host;
+- запуск нескольких отдельных постоянных RequestContext и BrowserView;
+- создание третьего профиля и изменение его имени, описания и цвета;
+- сохранение cookies и их восстановление после полного перезапуска;
+- восстановление повреждённого `profiles.json` из резервной копии;
+- независимые localStorage, IndexedDB, Service Worker и CacheStorage для трёх профилей;
+- отдельная сборка production host с `USE_SANDBOX=ON`;
+- проверка Authenticode и строгая загрузка CEF через `CefScopedLibraryLoader`;
+- получение `sandbox_info`, проверка main/subprocess/renderer loader и штатное закрытие приложения.
+
+**Повторная проверка диагностического выражения:** commit `e778f66c233c0f626cadc1cfbe02d197b4fbf856`, run `47510097846` — `success`. Исправлено только экранирование `\s` в PowerShell-проверке дерева процессов; критерии безопасности и `kAllowUnsigned = false` не менялись. В фактическом журнале:
+- `Renderer child process observed=True; descendants=11`;
+- `Renderer loader ready=True; local storage probe ready=True`;
+- loader summary: `main=True signatures=True subprocess=True renderer-process-before-loader=True renderer-loader=True`;
+- `Bootstrap passed: sandbox_info received, three independent profiles initialized, and CEF shut down cleanly.`
+
+Тестовый code-signing сертификат использовался только на одноразовом runner и удалялся в очистке. На пользовательский компьютер его устанавливать не требуется.
+
+### Текущий вывод
+
+**Подтверждён технический CEF Windows host со строгим sandbox bootstrap и тремя изолированными профилями в автоматическом smoke-test.** Это важный этап, но он не равен готовому браузерному продукту и не доказывает вход на реальные сайты. CEF остаётся отдельной экспериментальной веткой и не включён в `main`.
+
+Перед архитектурной миграцией остаются ручные и интеграционные проверки реальной авторизации ChatGPT, Google и DeepSeek, OAuth popup, совместимости Chrome Runtime и UI, стабильности длительной работы, потребления RAM/CPU, размера переносимой сборки и переноса профилей между компьютерами.
