@@ -476,7 +476,7 @@ class BrowserWindow final : public CefWindowDelegate,
                         "profile-popup-source-or-target-browser-missing");
       } else {
         const auto source_context = tabs_[source_index].request_context;
-        const auto popup_context = popup_browser->GetRequestContext();
+        const auto popup_context = popup_browser->GetHost()->GetRequestContext();
         const bool popup_uses_alloy =
             popup_browser_view->GetRuntimeStyle() == CEF_RUNTIME_STYLE_ALLOY;
         if (!source_context || !popup_context ||
