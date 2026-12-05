@@ -6,6 +6,7 @@ on:
       - prototype/cef-engine
       - prototype/cef-library-loader
       - prototype/cef-library-loader-retry
+      - prototype/cef-chrome-runtime
     paths:
       - ".github/workflows/cef-engine-prototype.yml"
       - "native/cef-browser/**"
