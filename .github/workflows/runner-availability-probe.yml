@@ -1,0 +1,41 @@
+name: Runner Availability Probe
+
+on:
+  push:
+    branches:
+      - prototype/cef-library-loader-retry
+    paths:
+      - ".github/workflows/runner-availability-probe.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runner-availability-probe
+  cancel-in-progress: true
+
+jobs:
+  ubuntu-runner:
+    name: Verify Ubuntu hosted runner
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Confirm runner assignment
+        run: |
+          echo "RUNNER_PROBE=ubuntu"
+          echo "RUNNER_NAME=$RUNNER_NAME"
+          echo "RUNNER_OS=$RUNNER_OS"
+          echo "RUNNER_ARCH=$RUNNER_ARCH"
+
+  windows-runner:
+    name: Verify Windows hosted runner
+    runs-on: windows-2022
+    timeout-minutes: 2
+    steps:
+      - name: Confirm runner assignment
+        shell: pwsh
+        run: |
+          Write-Host "RUNNER_PROBE=windows"
+          Write-Host "RUNNER_NAME=$env:RUNNER_NAME"
+          Write-Host "RUNNER_OS=$env:RUNNER_OS"
+          Write-Host "RUNNER_ARCH=$env:RUNNER_ARCH"
