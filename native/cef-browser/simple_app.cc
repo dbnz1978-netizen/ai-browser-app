@@ -702,6 +702,13 @@ class BrowserWindow final : public CefWindowDelegate,
     }
 
     const uint32_t download_id = download_item->GetId();
+    // CEF may send an update before OnBeforeDownload. Identify the first
+    // item as the primary smoke-test download as soon as it is observable.
+    if (IsDownloadControlsTestEnabled() &&
+        download_controls_primary_id_ == 0 &&
+        !download_controls_test_started_) {
+      download_controls_primary_id_ = download_id;
+    }
     const std::wstring suggested_name =
         download_item->GetSuggestedFileName().ToWString();
     DownloadEntry* entry = EnsureDownloadEntry(
