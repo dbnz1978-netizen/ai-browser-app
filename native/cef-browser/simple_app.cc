@@ -479,8 +479,11 @@ class BrowserWindow final : public CefWindowDelegate,
         const auto popup_context = popup_browser->GetHost()->GetRequestContext();
         const bool popup_uses_alloy =
             popup_browser_view->GetRuntimeStyle() == CEF_RUNTIME_STYLE_ALLOY;
+        const bool expected_source_profile =
+            popup_waiting_profile_id_ == tabs_[source_index].id;
         if (!source_context || !popup_context ||
-            !source_context->IsSame(popup_context) || !popup_uses_alloy) {
+            !source_context->IsSame(popup_context) || !popup_uses_alloy ||
+            !expected_source_profile) {
           popup_test_failed_ = true;
           WriteSmokeTrace(
               profile_root_,
