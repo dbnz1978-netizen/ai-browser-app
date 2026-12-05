@@ -1666,7 +1666,10 @@ class BrowserWindow final : public CefWindowDelegate,
       }
     }
     // profile_root_ is <app>/data/session-data/cef-profiles/root.
-    return profile_root_.parent_path().parent_path().parent_path() /
+    return std::filesystem::path(profile_root_)
+               .parent_path()
+               .parent_path()
+               .parent_path() /
            L"downloads";
   }
   static std::wstring SanitizeDownloadFileName(
