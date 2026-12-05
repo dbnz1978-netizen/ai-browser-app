@@ -1,0 +1,10 @@
+{
+  "agents": [],
+  "catalog_version": 1,
+  "installation_id": "1eee46f54dd842eaa99e803812dd9829",
+  "installation_label": "Установка 1eee46f5",
+  "managed_by": "Cloud Agent",
+  "schema": "cloud-agent-agent-instance/v1",
+  "tombstones": [],
+  "updated_at": "2026-12-05T08:16:53Z"
+}
