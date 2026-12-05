@@ -146,7 +146,7 @@ bool VerifyCodeSigningAndLoad(CefScopedLibraryLoader& library_loader,
                               command_line_length, nullptr, 0, nullptr, nullptr)
         : 0;
     if (utf8_length > 0) {
-      std::string command_line_utf8(static_cast<size_t>(utf8_length), '\\0');
+      std::string command_line_utf8(static_cast<size_t>(utf8_length), '\0');
       WideCharToMultiByte(CP_UTF8, 0, command_line.data(),
                           command_line_length, command_line_utf8.data(),
                           utf8_length, nullptr, nullptr);
