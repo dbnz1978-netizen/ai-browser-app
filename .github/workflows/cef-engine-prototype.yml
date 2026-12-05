@@ -739,8 +739,6 @@ jobs:
             Remove-Item Env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY -ErrorAction SilentlyContinue
             Remove-Item Env:AI_BROWSER_CEF_STORAGE_TEST_MODE -ErrorAction SilentlyContinue
             Remove-Item Env:AI_BROWSER_CEF_STORAGE_TEST_URL -ErrorAction SilentlyContinue
-            Remove-Item Env:AI_BROWSER_CEF_POPUP_TEST_URL -ErrorAction SilentlyContinue
-            Remove-Item Env:AI_BROWSER_CEF_NAVIGATION_TEST_URL -ErrorAction SilentlyContinue
             Remove-Item Env:AI_BROWSER_CEF_NAVIGATION_TEST_URL -ErrorAction SilentlyContinue
             if ($process) {
               $process.Refresh()
@@ -749,10 +747,6 @@ jobs:
             if ($server) {
               $server.Refresh()
               if (-not $server.HasExited) { & "$env:WINDIR/System32/taskkill.exe" /PID $server.Id /T /F | Out-Null }
-            }
-            if ($popupServer) {
-              $popupServer.Refresh()
-              if (-not $popupServer.HasExited) { & "$env:WINDIR/System32/taskkill.exe" /PID $popupServer.Id /T /F | Out-Null }
             }
           }
 
@@ -1292,6 +1286,8 @@ jobs:
             Remove-Item Env:AI_BROWSER_CEF_BOOTSTRAP_TRACE -ErrorAction SilentlyContinue
             Remove-Item Env:AI_BROWSER_CEF_STORAGE_TEST_MODE -ErrorAction SilentlyContinue
             Remove-Item Env:AI_BROWSER_CEF_STORAGE_TEST_URL -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_POPUP_TEST_URL -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_NAVIGATION_TEST_URL -ErrorAction SilentlyContinue
             if ($process) {
               $process.Refresh()
               if (-not $process.HasExited) { & "$env:WINDIR/System32/taskkill.exe" /PID $process.Id /T /F | Out-Null }
@@ -1299,6 +1295,10 @@ jobs:
             if ($server) {
               $server.Refresh()
               if (-not $server.HasExited) { & "$env:WINDIR/System32/taskkill.exe" /PID $server.Id /T /F | Out-Null }
+            }
+            if ($popupServer) {
+              $popupServer.Refresh()
+              if (-not $popupServer.HasExited) { & "$env:WINDIR/System32/taskkill.exe" /PID $popupServer.Id /T /F | Out-Null }
             }
             if ($testCertThumbprint) {
               & "$env:WINDIR\System32\certutil.exe" -delstore Root $testCertThumbprint | Out-Null
