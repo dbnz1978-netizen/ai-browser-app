@@ -7,6 +7,7 @@ on:
       - prototype/cef-library-loader
       - prototype/cef-library-loader-retry
       - prototype/cef-chrome-runtime
+      - prototype/cef-chrome-window-alloy-tabs
     paths:
       - ".github/workflows/cef-engine-prototype.yml"
       - "native/cef-browser/**"
