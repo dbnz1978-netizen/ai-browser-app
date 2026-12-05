@@ -16,6 +16,8 @@
 #include <windows.h>
 #include <shellapi.h>
 
+#pragma comment(lib, "Shell32.lib")
+
 #include "include/cef_browser.h"
 #include "include/cef_callback.h"
 #include "include/cef_cookie.h"
