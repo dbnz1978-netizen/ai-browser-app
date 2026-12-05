@@ -154,3 +154,39 @@
 **Подтверждён технический CEF Windows host со строгим sandbox bootstrap и тремя изолированными профилями в автоматическом smoke-test.** Это важный этап, но он не равен готовому браузерному продукту и не доказывает вход на реальные сайты. CEF остаётся отдельной экспериментальной веткой и не включён в `main`.
 
 Перед архитектурной миграцией остаются ручные и интеграционные проверки реальной авторизации ChatGPT, Google и DeepSeek, OAuth popup, совместимости Chrome Runtime и UI, стабильности длительной работы, потребления RAM/CPU, размера переносимой сборки и переноса профилей между компьютерами.
+
+
+
+## Повторное подтверждение изоляции трёх профилей, popup и production sandbox (5 декабря 2026)
+
+Windows x64 workflow **№105** завершился со статусом `success` на коммите `503e6a24fcb50b626ea84e017160728570f94b90`:
+https://github.com/dbnz1978-netizen/ai-browser-app/actions/runs/47525467242
+
+В этом прогоне подтверждено:
+
+- CEF host собирается без ошибок; runtime-файлы и режим тестирования проходят проверку.
+- В трёх профилях создаются разные cookie-значения; после полного завершения и повторного запуска CEF каждое из трёх значений независимо восстанавливается. Workflow требует маркеры `profile-cookie-verified-1/2/3` и `cookie-persistence-verified-3-profiles`.
+- Третий профиль создаётся до первичного cookie-пробника в CI, поэтому его cookie теперь также записывается и сбрасывается на диск до первого закрытия приложения.
+- Сохранённый третий профиль и его имя, описание и цвет восстанавливаются после перезапуска.
+- Восстановление списка из резервной копии и изоляция localStorage, IndexedDB, Service Worker и CacheStorage проходят.
+- В production build с `USE_SANDBOX=ON` Authenticode-проверки проходят; `CefScopedLibraryLoader` подтверждён в main, subprocess и renderer.
+- Получен `sandbox_info`, обнаружен renderer child process; CEF завершает работу штатно.
+- Все три профиля открыли `https://example.com/` с HTTP 200 в production sandbox.
+- Последовательная проверка popup завершена для всех трёх профилей: popup использует RequestContext исходного профиля и возвращает same-origin сообщение в исходную страницу.
+
+В логе заключительного шага зафиксированы:
+- `Renderer loader ready=True; local storage probe ready=True`;
+- `Renderer child process observed=True; descendants=11`;
+- loader summary: `main=True signatures=True subprocess=True renderer-process-before-loader=True renderer-loader=True`;
+- `Bootstrap passed: sandbox_info received, three independent profiles initialized, and CEF shut down cleanly.`;
+- `[CEF-HTTPS] All three independent CEF profiles loaded https://example.com/ with HTTP 200.`;
+- `[CEF-POPUP] Each popup kept its opener profile RequestContext and returned a same-origin message.`.
+
+Промежуточный прогон **№102** на коммите `6b33b4b1e5530ea73e4a0fbd0c44df097ba844a2` также завершился успешно и подтвердил устранение гонки при последовательном клике по popup:
+https://github.com/dbnz1978-netizen/ai-browser-app/actions/runs/47518706187
+
+**Ограничение проверки подписи:** временный self-signed сертификат создаётся и доверяется только внутри одноразового CI runner, после чего удаляется. Это подтверждает работу механизма подписи и загрузчика на runner, но не является доверенным сертификатом для подписания пользовательского релиза.
+
+### Что всё ещё не подтверждено
+
+Автоматический smoke-test не выполняет вход в реальные аккаунты. Остаются ручные проверки ChatGPT, DeepSeek и Google/OAuth, интерактивного UI и реального пользовательского потока загрузки/выбора файлов, разрешений сайтов, длительной работы, потребления RAM/CPU и переноса папки с профилями на USB/другой компьютер. CEF остаётся отдельной экспериментальной веткой; `main` и Preview 10 не менялись.
