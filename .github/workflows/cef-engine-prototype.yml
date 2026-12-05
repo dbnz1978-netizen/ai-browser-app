@@ -1043,7 +1043,7 @@ jobs:
               Write-Host "[CEF-PROCESS-TREE] Snapshot failed: $($_.Exception.Message)"
             }
             $rendererSeen = @($processTree | Where-Object {
-              [string]$_.CommandLine -match '(?:^|\\s)--type=renderer(?:\\s|$)'
+              [string]$_.CommandLine -match '(?:^|\s)--type=renderer(?:\s|$)'
             }).Count -gt 0
             Write-Host "[CEF-PROCESS-TREE] Renderer child process observed=$rendererSeen; descendants=$($processTree.Count)"
 
