@@ -245,8 +245,13 @@ jobs:
             }
 
             $smokeTrace = Get-Content -LiteralPath $trace -Raw
-            if ($smokeTrace -notmatch "cookie-write-flushed") { throw "CEF did not persist both test cookies to disk." }
-            if ($smokeTrace -notmatch "profile-cookie-set-1" -or $smokeTrace -notmatch "profile-cookie-set-2") { throw "CEF did not set a cookie in each profile." }
+            if ($smokeTrace -notmatch "cookie-write-flushed-3-profiles") { throw "CEF did not persist test cookies for all three profiles to disk." }
+            if ($smokeTrace -notmatch "profile-cookie-set-1" -or
+                $smokeTrace -notmatch "profile-cookie-set-2" -or
+                $smokeTrace -notmatch "profile-cookie-set-3") {
+              throw "CEF did not set a distinct cookie in each of the three profiles."
+            }
+            if ($smokeTrace -notmatch "cookie-write-flushed") { throw "CEF did not finish flushing profile cookie stores." }
             if ($smokeTrace -notmatch "profile-context-initialized-1" -or $smokeTrace -notmatch "profile-context-initialized-2") { throw "CEF did not initialize both profile contexts." }
             if ($smokeTrace -notmatch "profile-request-contexts-isolated") { throw "CEF account contexts are not isolated." }
             if ($smokeTrace -notmatch "both-profile-browser-views-created") { throw "CEF did not attach both browser views." }
@@ -347,9 +352,20 @@ jobs:
 
             $verifyLines = @(Get-Content -LiteralPath $trace)
             $verifyTrace = ($verifyLines | Select-Object -Skip $traceLineCountBeforeRestart) -join [Environment]::NewLine
-            if ($verifyTrace -notmatch "profile-cookie-manager-ready-1" -or $verifyTrace -notmatch "profile-cookie-manager-ready-2") { throw "Cookie managers for both profiles were not ready after restart." }
-            if ($verifyTrace -notmatch "profile-cookie-verified-1" -or $verifyTrace -notmatch "profile-cookie-verified-2") { throw "The two profile cookies were not independently recovered." }
-            if ($verifyTrace -notmatch "cookie-persistence-verified") { throw "Cookie values were not verified after restart." }
+            if ($verifyTrace -notmatch "profile-cookie-manager-ready-1" -or
+                $verifyTrace -notmatch "profile-cookie-manager-ready-2" -or
+                $verifyTrace -notmatch "profile-cookie-manager-ready-3") {
+              throw "Cookie managers for all three profiles were not ready after restart."
+            }
+            if ($verifyTrace -notmatch "profile-cookie-verified-1" -or
+                $verifyTrace -notmatch "profile-cookie-verified-2" -or
+                $verifyTrace -notmatch "profile-cookie-verified-3") {
+              throw "One or more of the three profile cookies were not independently recovered."
+            }
+            if ($verifyTrace -notmatch "cookie-persistence-verified-3-profiles" -or
+                $verifyTrace -notmatch "cookie-persistence-verified") {
+              throw "All three cookie values were not verified after restart."
+            }
             if ($verifyTrace -notmatch "profile-request-contexts-isolated") { throw "Profile contexts were not isolated after restart." }
             if ($verifyTrace -notmatch "browser-created-1" -or $verifyTrace -notmatch "browser-created-2") { throw "Both profile browsers were not restored after restart." }
             if ($verifyTrace -notmatch "profile-list-loaded-3") { throw "Saved profile list was not loaded from disk after restart." }
@@ -373,7 +389,7 @@ jobs:
 
             if (-not $process.WaitForExit(30000)) { throw "CEF verification process did not close cleanly after readiness." }
             if ($process.ExitCode -ne 0) { throw "CEF verification process exited with code $($process.ExitCode)." }
-            Write-Host "[CEF-COOKIE] Both independent profile cookies survived a full application restart; CEF shut down cleanly."
+            Write-Host "[CEF-COOKIE] All three independent profile cookies survived a full application restart; CEF shut down cleanly."
           }
           finally {
             Remove-Item Env:AI_BROWSER_CEF_SMOKE_TEST -ErrorAction SilentlyContinue
