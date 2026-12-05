@@ -16,6 +16,7 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { normalizeNavigationInput, isAllowedPageUrl, isAllowedPopupUrl } from "../shared/navigation";
 import { getDownloadOrigin, sanitizeDownloadFilename } from "../shared/download-utils";
+import { buildPageContextMenuModel } from "../shared/page-context-menu";
 import { parseBrowserState } from "../shared/state";
 import {
   BROWSER_STATE_SCHEMA,
@@ -558,136 +559,112 @@ function registerPageContextMenu(tab: TabRecord, contents: Electron.WebContents)
     }
 
     event.preventDefault();
-    const items: MenuItemConstructorOptions[] = [];
-    const addSeparator = (): void => {
-      if (items.length > 0) {
-        items.push({ type: "separator" });
-      }
-    };
-
-    const linkUrl = typeof params.linkURL === "string" && isAllowedPageUrl(params.linkURL)
-      ? params.linkURL
-      : "";
-    const imageUrl = params.mediaType === "image" &&
-        typeof params.srcURL === "string" &&
-        isAllowedPageUrl(params.srcURL)
-      ? params.srcURL
-      : "";
-
-    if (linkUrl) {
-      items.push({
-        label: "Открыть ссылку в новой вкладке",
-        click: () => openContextTarget(tab, linkUrl)
-      });
-      items.push({
-        label: "Копировать адрес ссылки",
-        click: () => clipboard.writeText(linkUrl)
-      });
-      items.push({
-        label: "Сохранить ссылку как…",
-        click: () => {
-          if (!contents.isDestroyed()) {
-            contents.downloadURL(linkUrl);
-          }
-        }
-      });
-    }
-
-    if (imageUrl) {
-      addSeparator();
-      items.push({
-        label: "Открыть изображение в новой вкладке",
-        click: () => openContextTarget(tab, imageUrl)
-      });
-      items.push({
-        label: "Сохранить изображение как…",
-        click: () => {
-          if (!contents.isDestroyed()) {
-            contents.downloadURL(imageUrl);
-          }
-        }
-      });
-      items.push({
-        label: "Копировать адрес изображения",
-        click: () => clipboard.writeText(imageUrl)
-      });
-      items.push({
-        label: "Копировать изображение",
-        click: () => {
-          if (!contents.isDestroyed()) {
-            contents.copyImageAt(params.x, params.y);
-          }
-        }
-      });
-    }
-
-    if (params.isEditable) {
-      addSeparator();
-      const editFlags = params.editFlags;
-      if (editFlags.canUndo) {
-        items.push({ label: "Отменить", role: "undo", enabled: editFlags.canUndo });
-      }
-      if (editFlags.canRedo) {
-        items.push({ label: "Повторить", role: "redo", enabled: editFlags.canRedo });
-      }
-      if (editFlags.canCut) {
-        items.push({ label: "Вырезать", role: "cut", enabled: editFlags.canCut });
-      }
-      if (editFlags.canCopy) {
-        items.push({ label: "Копировать", role: "copy", enabled: editFlags.canCopy });
-      }
-      if (editFlags.canPaste) {
-        items.push({ label: "Вставить", role: "paste", enabled: editFlags.canPaste });
-      }
-      if (editFlags.canDelete) {
-        items.push({ label: "Удалить", role: "delete", enabled: editFlags.canDelete });
-      }
-      if (editFlags.canSelectAll) {
-        items.push({ label: "Выделить всё", role: "selectAll", enabled: editFlags.canSelectAll });
-      }
-    } else if (typeof params.selectionText === "string" && params.selectionText.trim()) {
-      addSeparator();
-      items.push({
-        label: "Копировать",
-        role: "copy",
-        enabled: params.editFlags.canCopy
-      });
-      const selectedText = params.selectionText.trim().slice(0, 500);
-      items.push({
-        label: "Искать выделенное в Google",
-        click: () => openContextTarget(
-          tab,
-          "https://www.google.com/search?q=" + encodeURIComponent(selectedText)
-        )
-      });
-    }
-
-    addSeparator();
-    items.push({
-      label: "Назад",
-      enabled: contents.canGoBack(),
-      click: () => {
-        if (!contents.isDestroyed() && contents.canGoBack()) {
-          contents.goBack();
-        }
-      }
+    const model = buildPageContextMenuModel({
+      linkUrl: params.linkURL,
+      sourceUrl: params.srcURL,
+      mediaType: params.mediaType,
+      isEditable: params.isEditable,
+      selectionText: params.selectionText,
+      editFlags: params.editFlags,
+      canGoBack: contents.canGoBack(),
+      canGoForward: contents.canGoForward()
     });
-    items.push({
-      label: "Вперёд",
-      enabled: contents.canGoForward(),
-      click: () => {
-        if (!contents.isDestroyed() && contents.canGoForward()) {
-          contents.goForward();
-        }
+
+    const roleByCommand = {
+      undo: "undo",
+      redo: "redo",
+      cut: "cut",
+      copy: "copy",
+      paste: "paste",
+      delete: "delete",
+      "select-all": "selectAll"
+    } as const;
+
+    const items: MenuItemConstructorOptions[] = model.map((entry) => {
+      if (entry.kind === "separator") {
+        return { type: "separator" };
       }
-    });
-    items.push({
-      label: "Обновить страницу",
-      click: () => {
-        if (!contents.isDestroyed()) {
-          contents.reload();
-        }
+
+      const menuItem: MenuItemConstructorOptions = {
+        label: entry.label,
+        ...(entry.enabled === undefined ? {} : { enabled: entry.enabled })
+      };
+
+      switch (entry.id) {
+        case "open-link":
+        case "open-image":
+          menuItem.click = () => {
+            if (entry.target) {
+              openContextTarget(tab, entry.target);
+            }
+          };
+          break;
+        case "copy-link":
+        case "copy-image-url":
+          menuItem.click = () => {
+            if (entry.target) {
+              clipboard.writeText(entry.target);
+            }
+          };
+          break;
+        case "save-link":
+        case "save-image":
+          menuItem.click = () => {
+            if (!contents.isDestroyed() && entry.target) {
+              contents.downloadURL(entry.target);
+            }
+          };
+          break;
+        case "copy-image":
+          menuItem.click = () => {
+            if (!contents.isDestroyed()) {
+              contents.copyImageAt(params.x, params.y);
+            }
+          };
+          break;
+        case "undo":
+        case "redo":
+        case "cut":
+        case "copy":
+        case "paste":
+        case "delete":
+        case "select-all":
+          menuItem.role = roleByCommand[entry.id];
+          break;
+        case "search-selection":
+          menuItem.click = () => {
+            if (entry.target) {
+              openContextTarget(
+                tab,
+                "https://www.google.com/search?q=" + encodeURIComponent(entry.target)
+              );
+            }
+          };
+          break;
+        case "back":
+          menuItem.click = () => {
+            if (!contents.isDestroyed() && contents.canGoBack()) {
+              contents.goBack();
+            }
+          };
+          break;
+        case "forward":
+          menuItem.click = () => {
+            if (!contents.isDestroyed() && contents.canGoForward()) {
+              contents.goForward();
+            }
+          };
+          break;
+        case "reload":
+          menuItem.click = () => {
+            if (!contents.isDestroyed()) {
+              contents.reload();
+            }
+          };
+          break;
       }
+
+      return menuItem;
     });
 
     const menu = Menu.buildFromTemplate(items);
