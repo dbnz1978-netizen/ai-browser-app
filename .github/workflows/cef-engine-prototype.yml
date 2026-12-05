@@ -11,6 +11,7 @@ on:
     paths:
       - ".github/workflows/cef-engine-prototype.yml"
       - "native/cef-browser/**"
+      - "scripts/cef/**"
   workflow_dispatch:
 
 permissions:
@@ -1358,6 +1359,40 @@ jobs:
             }
             Write-Host "[CEF-SANDBOX] bootstrap, chrome_elf.dll and client DLL: Authenticode=Valid; shared CI signer=$testCertThumbprint"
             Write-Host "[CEF-SANDBOX] libcef.dll: Authenticode=Valid; signer=$($signatureLibcef.SignerCertificate.Thumbprint); action=$libcefSigningAction"
+
+            # A distributable CEF runtime contains more PE files than the four
+            # libraries needed by the first loader callback. Exercise the
+            # release rule for every EXE and DLL without replacing any
+            # already-valid upstream signature.
+            $runtimePeFiles = @(
+              Get-ChildItem -LiteralPath $output -File -Recurse |
+                Where-Object { $_.Extension -in @(".exe", ".dll") } |
+                Sort-Object FullName
+            )
+            if ($runtimePeFiles.Count -eq 0) {
+              throw "No EXE or DLL files were found in the CEF runtime output."
+            }
+            foreach ($runtimeBinary in $runtimePeFiles) {
+              $runtimeSignature = Get-AuthenticodeSignature -LiteralPath $runtimeBinary.FullName
+              if ($runtimeSignature.Status -eq "NotSigned") {
+                Write-Host "[CEF-SANDBOX] Applying temporary CI signature to unsigned runtime file: $($runtimeBinary.Name)"
+                $runtimeSigned = Set-AuthenticodeSignature -LiteralPath $runtimeBinary.FullName -Certificate $testCertificate -HashAlgorithm SHA256
+                if ($runtimeSigned.Status -ne "Valid") {
+                  throw "Could not sign CEF runtime file $($runtimeBinary.FullName): $($runtimeSigned.Status)"
+                }
+              } elseif ($runtimeSignature.Status -ne "Valid") {
+                throw "CEF runtime file has an invalid signature state ($($runtimeSignature.Status)): $($runtimeBinary.FullName) — $($runtimeSignature.StatusMessage)"
+              }
+            }
+
+            $signatureVerifier = Join-Path $PWD "scripts/cef/verify-authenticode.ps1"
+            if (-not (Test-Path -LiteralPath $signatureVerifier -PathType Leaf)) {
+              throw "The CEF Authenticode verification script is missing: $signatureVerifier"
+            }
+            & $signatureVerifier -Path $output
+            if ($LASTEXITCODE -ne 0) {
+              throw "CEF runtime Authenticode verification script failed."
+            }
 
             Write-Host "[CEF-SANDBOX] Starting official CEF bootstrap with the AI Browser client DLL."
             $process = Start-Process -FilePath $exe -WorkingDirectory $output -PassThru
