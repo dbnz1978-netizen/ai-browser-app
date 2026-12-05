@@ -477,8 +477,10 @@ class BrowserWindow final : public CefWindowDelegate,
       } else {
         const auto source_context = tabs_[source_index].request_context;
         const auto popup_context = popup_browser->GetHost()->GetRequestContext();
+        const bool popup_uses_alloy =
+            popup_browser_view->GetRuntimeStyle() == CEF_RUNTIME_STYLE_ALLOY;
         if (!source_context || !popup_context ||
-            !source_context->IsSame(popup_context)) {
+            !source_context->IsSame(popup_context) || !popup_uses_alloy) {
           popup_test_failed_ = true;
           WriteSmokeTrace(
               profile_root_,
@@ -671,7 +673,7 @@ class BrowserWindow final : public CefWindowDelegate,
           ActivateTab(index);
           const auto host = browser->GetHost();
           if (host) {
-            CefMouseEvent click;
+            CefMouseEvent click = {};
             click.x = 130;
             click.y = 75;
             host->SetFocus(true);
