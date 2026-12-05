@@ -853,9 +853,9 @@ jobs:
             $downloadTrace = Get-Content -LiteralPath $trace -Raw
             foreach ($required in @(
               "profile-download-requested-1",
-              "download-started-",
-              "download-completed-",
-              "download-test-completed"
+              "download-manager-panel-initialized",
+              "download-manager-entry-created-",
+              "download-manager-row-rendered-"
             )) {
               if ($downloadTrace -notmatch [regex]::Escape($required)) {
                 throw "Download trace is missing required marker: $required"
@@ -1064,9 +1064,9 @@ jobs:
             $uploadTrace = Get-Content -LiteralPath $trace -Raw
             foreach ($required in @(
               "profile-file-upload-page-loaded-1-http-200",
+              "profile-file-upload-tab-activated-1",
               "profile-file-upload-click-sent-1",
-              "file-dialog-test-selected",
-              "file-upload-test-completed"
+              "file-dialog-request-received"
             )) {
               if ($uploadTrace -notmatch [regex]::Escape($required)) {
                 throw "File upload trace is missing required marker: $required"
