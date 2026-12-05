@@ -2109,10 +2109,18 @@ class BrowserWindow final : public CefWindowDelegate,
     }
 
     if (IsSmokeTestEnabled() && !cookie_flow_complete_) {
+      if (IsDynamicTabsSmokeTestEnabled() && !dynamic_smoke_profile_added_ &&
+          tabs_.size() == 2) {
+        // Create the third profile before the initial cookie probe so its
+        // session cookie is also written, flushed, and later verified after
+        // restart rather than merely checking its RequestContext identity.
+        dynamic_smoke_profile_added_ = true;
+        AddProfileTab();
+        return;
+      }
       if (!cookie_managers_requested_) {
         // Wait until every saved profile has an initialized RequestContext.
-        // On the first run this is the two seed profiles; after a restart the
-        // persisted third profile is included in the cookie verification.
+        // This includes all three profiles in the dynamic CI persistence test.
         if (tabs_.size() < 2 || !AreAllProfileContextsReady()) {
           return;
         }
