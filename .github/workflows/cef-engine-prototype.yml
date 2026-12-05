@@ -898,6 +898,218 @@ jobs:
             }
           }
 
+      - name: Verify native file selection and upload in isolated CEF profile
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $roots = @(Get-ChildItem "cef-build/third_party/cef" -Directory -Filter "cef_binary_*_windows64")
+          if ($roots.Count -ne 1) { throw "Expected one extracted CEF distribution." }
+          $output = Join-Path $roots[0].FullName "tests/cefsimple/Release"
+          $exe = Join-Path $output "cefsimple.exe"
+
+          $siteRoot = Join-Path $env:TEMP "ai-browser-cef-file-upload-site"
+          $profileRoot = Join-Path $env:TEMP "ai-browser-cef-file-upload-profile"
+          $sourceRoot = Join-Path $env:TEMP "ai-browser-cef-file-upload-source"
+          $serverScript = Join-Path $env:TEMP "ai-browser-cef-file-upload-server.py"
+          $serverLog = Join-Path $env:TEMP "ai-browser-cef-file-upload-server.log"
+          $serverErrorLog = Join-Path $env:TEMP "ai-browser-cef-file-upload-server-error.log"
+          $sourcePath = Join-Path $sourceRoot "upload-test.bin"
+          $receivedPath = Join-Path $siteRoot "received-upload.bin"
+          $marker = Join-Path $profileRoot "cef-smoke.ready"
+          $trace = Join-Path $profileRoot "cef-smoke.trace"
+          $server = $null
+          $process = $null
+
+          New-Item -ItemType Directory -Force -Path $siteRoot,$sourceRoot | Out-Null
+          Remove-Item -LiteralPath $profileRoot,$receivedPath -Recurse -Force -ErrorAction SilentlyContinue
+
+          $payload = New-Object byte[] 32768
+          for ($index = 0; $index -lt $payload.Length; $index++) {
+            $payload[$index] = [byte](($index * 17 + 53) % 256)
+          }
+          [System.IO.File]::WriteAllBytes($sourcePath, $payload)
+          $expectedHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $sourcePath).Hash
+          $expectedLength = (Get-Item -LiteralPath $sourcePath).Length
+
+          $pythonServer = @'
+          import sys
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          from urllib.parse import parse_qs, urlsplit
+
+          received_path = sys.argv[1]
+
+          PAGE = b"""<!doctype html>
+          <html><head><meta charset="utf-8"><title>AI Browser file upload test</title></head>
+          <body style="margin:0;padding:0">
+            <input id="upload" type="file"
+              style="position:absolute;left:40px;top:40px;width:360px;height:95px">
+            <script>
+              const input = document.getElementById("upload");
+              input.addEventListener("change", async () => {
+                const file = input.files && input.files[0];
+                if (!file) {
+                  console.log("AI_BROWSER_FILE_UPLOAD_ERROR|no-file-selected");
+                  return;
+                }
+                try {
+                  const response = await fetch("/upload?name=" + encodeURIComponent(file.name), {
+                    method: "POST",
+                    headers: { "Content-Type": "application/octet-stream" },
+                    body: file
+                  });
+                  console.log("AI_BROWSER_FILE_UPLOAD_RESULT|" + file.name + "|" + response.status);
+                } catch (error) {
+                  console.log("AI_BROWSER_FILE_UPLOAD_ERROR|" + String(error));
+                }
+              });
+            </script>
+          </body></html>"""
+
+          class Handler(BaseHTTPRequestHandler):
+              def log_message(self, fmt, *args):
+                  pass
+
+              def do_GET(self):
+                  if urlsplit(self.path).path != "/file-upload-test.html":
+                      self.send_error(404)
+                      return
+                  self.send_response(200)
+                  self.send_header("Content-Type", "text/html; charset=utf-8")
+                  self.send_header("Content-Length", str(len(PAGE)))
+                  self.end_headers()
+                  self.wfile.write(PAGE)
+
+              def do_POST(self):
+                  parsed = urlsplit(self.path)
+                  name = parse_qs(parsed.query).get("name", [""])[0]
+                  try:
+                      size = int(self.headers.get("Content-Length", "0"))
+                  except ValueError:
+                      size = 0
+                  if parsed.path != "/upload" or name != "upload-test.bin" or size <= 0 or size > 4 * 1024 * 1024:
+                      self.send_error(400)
+                      return
+                  data = self.rfile.read(size)
+                  if len(data) != size:
+                      self.send_error(400)
+                      return
+                  with open(received_path, "wb") as target:
+                      target.write(data)
+                  self.send_response(200)
+                  self.send_header("Content-Length", "0")
+                  self.end_headers()
+
+          ThreadingHTTPServer(("127.0.0.1", 18768), Handler).serve_forever()
+          '@
+          [System.IO.File]::WriteAllText(
+            $serverScript,
+            $pythonServer,
+            [System.Text.UTF8Encoding]::new($false)
+          )
+
+          try {
+            $server = Start-Process -FilePath "python" -ArgumentList @(
+              $serverScript, $receivedPath
+            ) -PassThru -WindowStyle Hidden -RedirectStandardOutput $serverLog -RedirectStandardError $serverErrorLog
+
+            $serverReady = $false
+            for ($attempt = 0; $attempt -lt 30; $attempt++) {
+              try {
+                $response = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:18768/file-upload-test.html" -TimeoutSec 3
+                if ($response.StatusCode -eq 200) { $serverReady = $true; break }
+              } catch {}
+              $server.Refresh()
+              if ($server.HasExited) { throw "File upload fixture server exited unexpectedly." }
+              Start-Sleep -Milliseconds 500
+            }
+            if (-not $serverReady) { throw "File upload fixture server did not become ready." }
+
+            $env:AI_BROWSER_CEF_SMOKE_TEST = "1"
+            $env:AI_BROWSER_CEF_PROFILE_ROOT = $profileRoot
+            $env:AI_BROWSER_CEF_SMOKE_DYNAMIC_TABS = "1"
+            $env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY = "1"
+            $env:AI_BROWSER_CEF_FILE_UPLOAD_TEST = "1"
+            $env:AI_BROWSER_CEF_FILE_DIALOG_TEST_PATH = $sourcePath
+            Remove-Item Env:AI_BROWSER_CEF_DOWNLOAD_TEST -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_DOWNLOAD_ROOT -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_COOKIE_TEST_MODE -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_STORAGE_TEST_MODE -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_STORAGE_TEST_URL -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_NAVIGATION_TEST_URL -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_POPUP_TEST_URL -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_SMOKE_PROFILE_MANAGER -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_SMOKE_PROFILE_MANAGER_RECOVERY -ErrorAction SilentlyContinue
+
+            Write-Host "[CEF-FILE-UPLOAD] Starting a three-profile file selection and upload test."
+            $process = Start-Process -FilePath $exe -WorkingDirectory $output -PassThru
+            $ready = $false
+            for ($attempt = 0; $attempt -lt 60; $attempt++) {
+              Start-Sleep -Seconds 1
+              if (Test-Path -LiteralPath $marker -PathType Leaf) { $ready = $true; break }
+              $process.Refresh()
+              if ($process.HasExited) {
+                throw "CEF exited before completing the file upload test (code $($process.ExitCode))."
+              }
+            }
+            if (-not $ready) {
+              if (Test-Path -LiteralPath $trace -PathType Leaf) {
+                Get-Content -LiteralPath $trace -Tail 160 | Write-Host
+              }
+              if (Test-Path -LiteralPath $serverErrorLog -PathType Leaf) {
+                Get-Content -LiteralPath $serverErrorLog -Tail 60 | Write-Host
+              }
+              throw "CEF did not complete native file selection and upload."
+            }
+
+            $uploadTrace = Get-Content -LiteralPath $trace -Raw
+            foreach ($required in @(
+              "profile-file-upload-page-loaded-1-http-200",
+              "profile-file-upload-click-sent-1",
+              "file-dialog-test-selected",
+              "file-upload-test-completed"
+            )) {
+              if ($uploadTrace -notmatch [regex]::Escape($required)) {
+                throw "File upload trace is missing required marker: $required"
+              }
+            }
+            if (-not (Test-Path -LiteralPath $receivedPath -PathType Leaf)) {
+              throw "The local upload server did not receive the selected file."
+            }
+            $actualLength = (Get-Item -LiteralPath $receivedPath).Length
+            $actualHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $receivedPath).Hash
+            if ($actualLength -ne $expectedLength) { throw "Uploaded file length mismatch." }
+            if ($actualHash -ne $expectedHash) { throw "Uploaded file SHA-256 mismatch." }
+
+            if (-not $process.WaitForExit(30000)) { throw "CEF did not close cleanly after the file upload test." }
+            if ($process.ExitCode -ne 0) { throw "CEF file upload test exited with code $($process.ExitCode)." }
+            Write-Host "[CEF-FILE-UPLOAD] File selection and HTTP upload passed; length=$actualLength; SHA-256=$actualHash."
+          }
+          finally {
+            Remove-Item Env:AI_BROWSER_CEF_SMOKE_TEST -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_PROFILE_ROOT -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_SMOKE_DYNAMIC_TABS -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_FILE_UPLOAD_TEST -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_FILE_DIALOG_TEST_PATH -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_DOWNLOAD_TEST -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_DOWNLOAD_ROOT -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_COOKIE_TEST_MODE -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_STORAGE_TEST_MODE -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_STORAGE_TEST_URL -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_NAVIGATION_TEST_URL -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_POPUP_TEST_URL -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_SMOKE_PROFILE_MANAGER -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_SMOKE_PROFILE_MANAGER_RECOVERY -ErrorAction SilentlyContinue
+            if ($process) {
+              $process.Refresh()
+              if (-not $process.HasExited) { & "$env:WINDIR/System32/taskkill.exe" /PID $process.Id /T /F | Out-Null }
+            }
+            if ($server) {
+              $server.Refresh()
+              if (-not $server.HasExited) { & "$env:WINDIR/System32/taskkill.exe" /PID $server.Id /T /F | Out-Null }
+            }
+          }
+
       - name: Build and smoke-test production CEF sandbox bootstrap
         shell: pwsh
         timeout-minutes: 25
