@@ -583,6 +583,14 @@ function registerPageContextMenu(tab: TabRecord, contents: Electron.WebContents)
         label: "Копировать адрес ссылки",
         click: () => clipboard.writeText(linkUrl)
       });
+      items.push({
+        label: "Сохранить ссылку как…",
+        click: () => {
+          if (!contents.isDestroyed()) {
+            contents.downloadURL(linkUrl);
+          }
+        }
+      });
     }
 
     if (imageUrl) {
@@ -615,13 +623,35 @@ function registerPageContextMenu(tab: TabRecord, contents: Electron.WebContents)
 
     if (params.isEditable) {
       addSeparator();
-      items.push({ label: "Вырезать", role: "cut" });
-      items.push({ label: "Копировать", role: "copy" });
-      items.push({ label: "Вставить", role: "paste" });
-      items.push({ label: "Выделить всё", role: "selectAll" });
+      const editFlags = params.editFlags;
+      if (editFlags.canUndo) {
+        items.push({ label: "Отменить", role: "undo", enabled: editFlags.canUndo });
+      }
+      if (editFlags.canRedo) {
+        items.push({ label: "Повторить", role: "redo", enabled: editFlags.canRedo });
+      }
+      if (editFlags.canCut) {
+        items.push({ label: "Вырезать", role: "cut", enabled: editFlags.canCut });
+      }
+      if (editFlags.canCopy) {
+        items.push({ label: "Копировать", role: "copy", enabled: editFlags.canCopy });
+      }
+      if (editFlags.canPaste) {
+        items.push({ label: "Вставить", role: "paste", enabled: editFlags.canPaste });
+      }
+      if (editFlags.canDelete) {
+        items.push({ label: "Удалить", role: "delete", enabled: editFlags.canDelete });
+      }
+      if (editFlags.canSelectAll) {
+        items.push({ label: "Выделить всё", role: "selectAll", enabled: editFlags.canSelectAll });
+      }
     } else if (typeof params.selectionText === "string" && params.selectionText.trim()) {
       addSeparator();
-      items.push({ label: "Копировать", role: "copy" });
+      items.push({
+        label: "Копировать",
+        role: "copy",
+        enabled: params.editFlags.canCopy
+      });
       const selectedText = params.selectionText.trim().slice(0, 500);
       items.push({
         label: "Искать выделенное в Google",
@@ -663,6 +693,8 @@ function registerPageContextMenu(tab: TabRecord, contents: Electron.WebContents)
     const menu = Menu.buildFromTemplate(items);
     menu.popup({
       window: mainWindow,
+      frame: params.frame ?? undefined,
+      sourceType: params.menuSourceType,
       x: Math.max(0, params.x),
       y: Math.max(HEADER_HEIGHT, params.y + HEADER_HEIGHT)
     });
