@@ -140,8 +140,30 @@ bool VerifyCodeSigningAndLoad(CefScopedLibraryLoader& library_loader,
   if (library_loader.LoadInSubProcessAssert(version_info)) {
     AppendBootstrapTrace("cef-library-loaded-subprocess");
     const std::wstring command_line = GetCommandLineW();
+    const int command_line_length = static_cast<int>(command_line.size());
+    const int utf8_length = command_line_length > 0
+        ? WideCharToMultiByte(CP_UTF8, 0, command_line.data(),
+                              command_line_length, nullptr, 0, nullptr, nullptr)
+        : 0;
+    if (utf8_length > 0) {
+      std::string command_line_utf8(static_cast<size_t>(utf8_length), '\\0');
+      WideCharToMultiByte(CP_UTF8, 0, command_line.data(),
+                          command_line_length, command_line_utf8.data(),
+                          utf8_length, nullptr, nullptr);
+      AppendBootstrapTrace("cef-subprocess-command-line:" + command_line_utf8);
+    } else {
+      AppendBootstrapTrace("cef-subprocess-command-line-unavailable");
+    }
+
+    // Keep this diagnostic intentionally strict. The raw subprocess command
+    // line is recorded above so CI can distinguish a missing renderer process
+    // from a command-line parsing mismatch without weakening signature checks.
     if (command_line.find(L"--type=renderer") != std::wstring::npos) {
       AppendBootstrapTrace("cef-library-loaded-renderer");
+    } else if (command_line.find(L"renderer") != std::wstring::npos) {
+      AppendBootstrapTrace("cef-subprocess-command-line-mentions-renderer");
+    } else {
+      AppendBootstrapTrace("cef-subprocess-command-line-not-renderer");
     }
     return true;
   }
