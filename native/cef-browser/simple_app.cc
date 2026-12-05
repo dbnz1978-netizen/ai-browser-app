@@ -9,6 +9,7 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -463,6 +464,36 @@ class BrowserWindow final : public CefWindowDelegate,
       CefRefPtr<CefBrowserView> popup_browser_view,
       bool is_devtools) override {
     CEF_REQUIRE_UI_THREAD();
+    if (!is_devtools && !GetPopupTestUrl().empty()) {
+      const auto source_browser =
+          browser_view ? browser_view->GetBrowser() : nullptr;
+      const auto popup_browser =
+          popup_browser_view ? popup_browser_view->GetBrowser() : nullptr;
+      const int source_index = FindTab(source_browser);
+      if (source_index < 0 || !popup_browser) {
+        popup_test_failed_ = true;
+        WriteSmokeTrace(profile_root_,
+                        "profile-popup-source-or-target-browser-missing");
+      } else {
+        const auto source_context = tabs_[source_index].request_context;
+        const auto popup_context = popup_browser->GetHost()->GetRequestContext();
+        if (!source_context || !popup_context ||
+            !source_context->IsSame(popup_context)) {
+          popup_test_failed_ = true;
+          WriteSmokeTrace(
+              profile_root_,
+              "profile-popup-browser-context-mismatch-" +
+                  std::to_string(tabs_[source_index].id));
+        } else {
+          popup_browser_profiles_.push_back(
+              {popup_browser->GetIdentifier(), tabs_[source_index].id});
+          WriteSmokeTrace(
+              profile_root_,
+              "profile-popup-context-verified-" +
+                  std::to_string(tabs_[source_index].id));
+        }
+      }
+    }
     CefWindow::CreateTopLevelWindow(
         new PopupWindowDelegate(popup_browser_view));
     return true;
@@ -598,11 +629,74 @@ class BrowserWindow final : public CefWindowDelegate,
                 CefRefPtr<CefFrame> frame,
                 int httpStatusCode) override {
     CEF_REQUIRE_UI_THREAD();
-    if (GetNavigationTestUrl().empty() || !browser || !frame ||
-        !frame->IsMain()) {
+    if (!browser || !frame || !frame->IsMain()) {
       return;
     }
 
+    const std::string popup_test_url = GetPopupTestUrl();
+    if (!popup_test_url.empty()) {
+      const std::string loaded_url = frame->GetURL().ToString();
+      const int popup_profile_id = FindPopupProfileId(browser);
+      if (popup_profile_id > 0) {
+        const std::string expected_child =
+            popup_test_url.substr(0, popup_test_url.find_last_of('/')) +
+            "/popup-child.html?profile=" +
+            std::to_string(popup_profile_id);
+        if (httpStatusCode == 200 && loaded_url == expected_child) {
+          WriteSmokeTrace(
+              profile_root_,
+              "profile-popup-loaded-" +
+                  std::to_string(popup_profile_id) + "-http-200");
+        } else {
+          popup_test_failed_ = true;
+          WriteSmokeTrace(
+              profile_root_,
+              "profile-popup-load-failed-" +
+                  std::to_string(popup_profile_id) + "-http-" +
+                  std::to_string(httpStatusCode) + "-url-" + loaded_url);
+        }
+        return;
+      }
+
+      const int index = FindTab(browser);
+      if (index >= 0) {
+        const int profile_id = tabs_[index].id;
+        const std::string expected_parent =
+            popup_test_url + "?profile=" + std::to_string(profile_id);
+        if (loaded_url == expected_parent && httpStatusCode == 200) {
+          WriteSmokeTrace(
+              profile_root_,
+              "profile-popup-parent-loaded-" +
+                  std::to_string(profile_id) + "-http-200");
+          ActivateTab(index);
+          const auto host = browser->GetHost();
+          if (host) {
+            CefMouseEvent click;
+            click.x = 130;
+            click.y = 75;
+            host->SetFocus(true);
+            host->SendMouseClickEvent(click, MBT_LEFT, false, 1);
+            host->SendMouseClickEvent(click, MBT_LEFT, true, 1);
+            WriteSmokeTrace(
+                profile_root_,
+                "profile-popup-click-sent-" +
+                    std::to_string(profile_id));
+          }
+        } else if (loaded_url.rfind(popup_test_url, 0) == 0) {
+          popup_test_failed_ = true;
+          WriteSmokeTrace(
+              profile_root_,
+              "profile-popup-parent-load-failed-" +
+                  std::to_string(profile_id) + "-http-" +
+                  std::to_string(httpStatusCode));
+        }
+        return;
+      }
+    }
+
+    if (GetNavigationTestUrl().empty()) {
+      return;
+    }
     const int index = FindTab(browser);
     if (index < 0 || index >= static_cast<int>(tabs_.size())) {
       WriteSmokeTrace(profile_root_,
@@ -625,6 +719,52 @@ class BrowserWindow final : public CefWindowDelegate,
                         int line) override {
     CEF_REQUIRE_UI_THREAD();
     const std::string text = message.ToString();
+    const std::string popup_prefix = "AI_BROWSER_POPUP_RESULT|";
+    if (text.rfind(popup_prefix, 0) == 0) {
+      const size_t profile_end = text.find('|', popup_prefix.size());
+      const size_t origin_end =
+          profile_end == std::string::npos
+              ? std::string::npos
+              : text.find('|', profile_end + 1);
+      const int tab_index = FindTab(browser);
+      int reported_profile_id = 0;
+      try {
+        if (profile_end == std::string::npos || origin_end == std::string::npos) {
+          throw std::invalid_argument("malformed popup result");
+        }
+        reported_profile_id =
+            std::stoi(text.substr(popup_prefix.size(),
+                                 profile_end - popup_prefix.size()));
+      } catch (...) {
+        popup_test_failed_ = true;
+        WriteSmokeTrace(profile_root_, "profile-popup-opener-result-malformed");
+        return false;
+      }
+
+      const std::string origin =
+          text.substr(profile_end + 1, origin_end - profile_end - 1);
+      const std::string payload = text.substr(origin_end + 1);
+      const bool correct_tab =
+          tab_index >= 0 && tabs_[tab_index].id == reported_profile_id;
+      const bool correct_origin =
+          origin == "http://127.0.0.1:18766";
+      const std::string expected_payload =
+          popup_prefix + std::to_string(reported_profile_id);
+      if (!correct_tab || !correct_origin || payload != expected_payload) {
+        popup_test_failed_ = true;
+        WriteSmokeTrace(
+            profile_root_,
+            "profile-popup-opener-result-context-mismatch-" +
+                std::to_string(reported_profile_id));
+      } else {
+        WriteSmokeTrace(
+            profile_root_,
+            "profile-popup-opener-returned-" +
+                std::to_string(reported_profile_id));
+      }
+      return false;
+    }
+
     const std::string prefix = "AI_BROWSER_STORAGE_RESULT|";
     if (text.rfind(prefix, 0) != 0) {
       return false;
@@ -1289,6 +1429,20 @@ class BrowserWindow final : public CefWindowDelegate,
     // HTTPS origin. Never accept arbitrary URLs from the environment.
     return requested == "https://example.com/" ? requested : std::string();
   }
+  static std::string GetPopupTestUrl() {
+    char url[256] = {};
+    const DWORD length = GetEnvironmentVariableA(
+        "AI_BROWSER_CEF_POPUP_TEST_URL", url,
+        static_cast<DWORD>(sizeof(url)));
+    if (length == 0 || length >= sizeof(url)) {
+      return {};
+    }
+    const std::string requested(url, length);
+    // This test must stay on the loopback fixture; never accept an arbitrary URL.
+    return requested == "http://127.0.0.1:18766/popup-test.html"
+               ? requested
+               : std::string();
+  }
   bool IsStorageTestEnabled() const {
     const std::string mode = GetStorageTestMode();
     return mode == "write" || mode == "verify";
@@ -1310,6 +1464,11 @@ class BrowserWindow final : public CefWindowDelegate,
     const std::string navigation_url = GetNavigationTestUrl();
     if (!navigation_url.empty()) {
       return CefString(navigation_url);
+    }
+
+    const std::string popup_url = GetPopupTestUrl();
+    if (!popup_url.empty()) {
+      return CefString(popup_url + "?profile=" + std::to_string(profile_id));
     }
     return CefString(L"about:blank");
   }
@@ -2074,6 +2233,18 @@ class BrowserWindow final : public CefWindowDelegate,
     return -1;
   }
 
+  int FindPopupProfileId(CefRefPtr<CefBrowser> browser) const {
+    if (!browser) {
+      return 0;
+    }
+    const int browser_id = browser->GetIdentifier();
+    const auto it = std::find_if(
+        popup_browser_profiles_.begin(), popup_browser_profiles_.end(),
+        [browser_id](const std::pair<int, int>& item) {
+          return item.first == browser_id;
+        });
+    return it == popup_browser_profiles_.end() ? 0 : it->second;
+  }
   void ActivateTab(int index) {
     CEF_REQUIRE_UI_THREAD();
     if (index < 0 || index >= static_cast<int>(tabs_.size())) {
@@ -2198,6 +2369,8 @@ class BrowserWindow final : public CefWindowDelegate,
   bool profile_manager_smoke_completed_ = false;
   bool profile_manager_smoke_failed_ = false;
   bool profile_storage_test_failed_ = false;
+  bool popup_test_failed_ = false;
+  std::vector<std::pair<int, int>> popup_browser_profiles_;
   int profile_editor_color_index_ = 0;
   int next_profile_id_ = 3;
   std::vector<ProfileMetadata> profile_metadata_;
