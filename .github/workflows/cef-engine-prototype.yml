@@ -923,7 +923,9 @@ jobs:
               "download-manager-controls-resumed",
               "download-manager-controls-cancel-requested",
               "download-manager-controls-cancelled",
-              "download-manager-controls-verified"
+              "download-manager-controls-verified",
+              "download-manager-folder-open-action-verified",
+              "download-manager-open-file-action-verified"
             )) {
               if ($downloadTrace -notmatch [regex]::Escape($required)) {
                 throw "Download trace is missing required marker: $required"
