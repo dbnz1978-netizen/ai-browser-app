@@ -85,6 +85,42 @@ describe("parseBrowserState", () => {
     expect(result?.tabs[0].url).toBe("");
   });
 
+  it("restores a saved zoom factor and defaults older state to 100 percent", () => {
+    const saved = parseBrowserState({
+      schema: BROWSER_STATE_SCHEMA,
+      tabs: [{
+        id: validId,
+        sessionId: validSessionId,
+        title: "Zoomed",
+        url: "https://example.com/",
+        zoomFactor: 1.5
+      }]
+    });
+    const legacy = parseBrowserState({
+      schema: BROWSER_STATE_SCHEMA,
+      tabs: [{
+        id: validId,
+        sessionId: validSessionId,
+        title: "Legacy",
+        url: "https://example.com/"
+      }]
+    });
+    const clamped = parseBrowserState({
+      schema: BROWSER_STATE_SCHEMA,
+      tabs: [{
+        id: validId,
+        sessionId: validSessionId,
+        title: "Clamped",
+        url: "https://example.com/",
+        zoomFactor: 9
+      }]
+    });
+
+    expect(saved?.tabs[0].zoomFactor).toBe(1.5);
+    expect(legacy?.tabs[0].zoomFactor).toBe(1);
+    expect(clamped?.tabs[0].zoomFactor).toBe(5);
+  });
+
   it("rejects an unknown schema", () => {
     expect(parseBrowserState({ schema: "old", tabs: [] })).toBeNull();
   });

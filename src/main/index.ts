@@ -17,6 +17,11 @@ import { fileURLToPath } from "node:url";
 import { normalizeNavigationInput, isAllowedPageUrl, isAllowedPopupUrl } from "../shared/navigation";
 import { getDownloadOrigin, sanitizeDownloadFilename } from "../shared/download-utils";
 import { buildPageContextMenuModel } from "../shared/page-context-menu";
+import {
+  nextZoomFactor,
+  normalizeFindQuery,
+  normalizeZoomFactor
+} from "../shared/browser-controls";
 import { parseBrowserState } from "../shared/state";
 import {
   BROWSER_STATE_SCHEMA,
@@ -32,6 +37,7 @@ import type {
   BrowserSession,
   BrowserSnapshot,
   BrowserTab,
+  FindInPageOptions,
   MediaPermissionType,
   SessionDetails
 } from "../shared/types";
@@ -45,6 +51,7 @@ interface TabRecord extends BrowserTab {
   view?: WebContentsView;
   hasLoadedUrl: boolean;
   isCrashed: boolean;
+  findRequestId?: number;
 }
 
 const appRoot = app.isPackaged
@@ -117,6 +124,7 @@ function createTabRecord(
     sessionColor: sessionColor || SESSION_COLORS[(nextNumber - 1) % SESSION_COLORS.length],
     title: "Новая вкладка",
     url: initialUrl,
+    zoomFactor: 1,
     isLoading: false,
     canGoBack: false,
     canGoForward: false,
@@ -171,6 +179,7 @@ function toSavedSnapshot(): Omit<BrowserSnapshot, "permissionRequests" | "downlo
       sessionColor: tab.sessionColor,
       title: tab.title,
       url: tab.url,
+      zoomFactor: tab.zoomFactor,
       isLoading: tab.isLoading,
       canGoBack: tab.canGoBack,
       canGoForward: tab.canGoForward,
@@ -801,7 +810,52 @@ function createPageView(tab: TabRecord): WebContentsView {
   tab.view = view;
 
   const contents = view.webContents;
+  contents.setZoomMode("isolated");
+  contents.setZoomFactor(tab.zoomFactor);
   registerPageContextMenu(tab, contents);
+
+  contents.on("found-in-page", (_event, result) => {
+    if (tab.findRequestId !== result.requestId || !chromeView || chromeView.webContents.isDestroyed()) {
+      return;
+    }
+    chromeView.webContents.send("browser:find-result", {
+      tabId: tab.id,
+      requestId: result.requestId,
+      activeMatchOrdinal: result.activeMatchOrdinal,
+      matches: result.matches,
+      finalUpdate: result.finalUpdate
+    });
+  });
+
+  contents.on("before-input-event", (event, input) => {
+    if (input.type !== "keyDown" || !input.control || input.alt || input.meta) {
+      return;
+    }
+
+    const key = input.key.toLowerCase();
+    if (key === "f") {
+      event.preventDefault();
+      if (tab.id === activeTabId && chromeView && !chromeView.webContents.isDestroyed()) {
+        chromeView.webContents.send("browser:find-request", tab.id);
+      }
+      return;
+    }
+
+    if (tab.id !== activeTabId) {
+      return;
+    }
+    if (key === "0") {
+      event.preventDefault();
+      setTabZoomFactor(tab.id, 1);
+    } else if (key === "+" || (key === "=" && input.shift)) {
+      event.preventDefault();
+      adjustTabZoom(tab, 1);
+    } else if (key === "-" || key === "_") {
+      event.preventDefault();
+      adjustTabZoom(tab, -1);
+    }
+  });
+
   contents.setWindowOpenHandler((details) => {
     const popupUrl = details.url;
 
@@ -869,6 +923,7 @@ function createPageView(tab: TabRecord): WebContentsView {
 
   contents.on("did-start-navigation", (_event, _navigationUrl, _isInPlace, isMainFrame) => {
     if (isMainFrame) {
+      stopTabFind(tab);
       cancelPendingMediaPermissionsForTab(tab.id);
     }
   });
@@ -943,6 +998,7 @@ function createPageView(tab: TabRecord): WebContentsView {
   contents.on("destroyed", () => {
     if (tab.view === view) {
       tab.view = undefined;
+      tab.findRequestId = undefined;
       tab.hasLoadedUrl = false;
     }
   });
@@ -1054,6 +1110,7 @@ function destroyTabView(tab: TabRecord): void {
   }
 
   if (!tab.view.webContents.isDestroyed()) {
+    stopTabFind(tab);
     tab.view.webContents.close();
   }
 
@@ -1217,6 +1274,67 @@ function updateSession(tabId: string, details: SessionDetails): void {
   publishState();
 }
 
+function stopTabFind(tab: TabRecord, restoreFocus = false): void {
+  if (tab.view && !tab.view.webContents.isDestroyed()) {
+    if (tab.findRequestId !== undefined) {
+      try {
+        tab.view.webContents.stopFindInPage("clearSelection");
+      } catch (error) {
+        console.warn("Could not stop the page search:", error);
+      }
+    }
+    if (restoreFocus) {
+      tab.view.webContents.focus();
+    }
+  }
+  tab.findRequestId = undefined;
+}
+
+function beginTabFind(
+  tabId: string,
+  value: string,
+  options: FindInPageOptions = {}
+): void {
+  const tab = getTab(tabId);
+  if (!tab || tab.id !== activeTabId || !tab.view || tab.view.webContents.isDestroyed()) {
+    return;
+  }
+
+  const query = normalizeFindQuery(value);
+  if (!query) {
+    stopTabFind(tab);
+    return;
+  }
+
+  tab.findRequestId = tab.view.webContents.findInPage(query, {
+    forward: options.forward !== false,
+    findNext: options.findNext !== false,
+    matchCase: options.matchCase === true
+  });
+}
+
+function setTabZoomFactor(tabId: string, proposedFactor: unknown): void {
+  const tab = getTab(tabId);
+  if (!tab) {
+    return;
+  }
+
+  const factor = normalizeZoomFactor(proposedFactor);
+  tab.zoomFactor = factor;
+  if (tab.view && !tab.view.webContents.isDestroyed()) {
+    tab.view.webContents.setZoomMode("isolated");
+    tab.view.webContents.setZoomFactor(factor);
+    tab.view.webContents.focus();
+  }
+
+  scheduleStateSave();
+  publishState();
+}
+
+function adjustTabZoom(tab: TabRecord, direction: -1 | 1): void {
+  setTabZoomFactor(tab.id, nextZoomFactor(tab.zoomFactor, direction));
+}
+
 function assertTrustedUi(event: IpcMainInvokeEvent): void {
   if (!chromeView || event.sender.id !== chromeView.webContents.id) {
     throw new Error("Недоверенный источник IPC-запроса.");
@@ -1282,6 +1400,33 @@ function registerIpcHandlers(): void {
     assertTrustedUi(event);
     if (typeof tabId === "string") {
       reloadTab(tabId);
+    }
+  });
+
+  ipcMain.handle("browser:find-in-page", (
+    event,
+    tabId: string,
+    text: string,
+    options: FindInPageOptions
+  ) => {
+    assertTrustedUi(event);
+    if (typeof tabId === "string" && typeof text === "string") {
+      beginTabFind(tabId, text, options && typeof options === "object" ? options : {});
+    }
+  });
+
+  ipcMain.handle("browser:stop-find-in-page", (event, tabId: string) => {
+    assertTrustedUi(event);
+    const tab = typeof tabId === "string" ? getTab(tabId) : undefined;
+    if (tab) {
+      stopTabFind(tab, true);
+    }
+  });
+
+  ipcMain.handle("browser:set-zoom-factor", (event, tabId: string, factor: number) => {
+    assertTrustedUi(event);
+    if (typeof tabId === "string" && typeof factor === "number") {
+      setTabZoomFactor(tabId, factor);
     }
   });
 

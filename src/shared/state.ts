@@ -4,6 +4,7 @@ import {
   SESSION_COLORS
 } from "./types";
 import type { BrowserSession, BrowserSnapshot, BrowserTab } from "./types";
+import { normalizeZoomFactor } from "./browser-controls";
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -126,6 +127,7 @@ export function parseBrowserState(value: unknown): BrowserSnapshot | null {
       sessionColor: account.color,
       title: safeText(raw.title, "Новая вкладка", 120),
       url: safeStoredUrl(raw.url),
+      zoomFactor: normalizeZoomFactor(raw.zoomFactor),
       isLoading: false,
       canGoBack: false,
       canGoForward: false,

@@ -1,6 +1,12 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type { IpcRendererEvent } from "electron";
-import type { BrowserApi, BrowserSnapshot, SessionDetails } from "../shared/types";
+import type {
+  BrowserApi,
+  BrowserSnapshot,
+  FindInPageOptions,
+  FindInPageResult,
+  SessionDetails
+} from "../shared/types";
 
 const browserApi: BrowserApi = {
   getState: () => ipcRenderer.invoke("browser:get-state"),
@@ -23,6 +29,15 @@ const browserApi: BrowserApi = {
 
   reload: (tabId: string) => ipcRenderer.invoke("browser:reload", tabId),
 
+  findInPage: (tabId: string, text: string, options?: FindInPageOptions) =>
+    ipcRenderer.invoke("browser:find-in-page", tabId, text, options),
+
+  stopFindInPage: (tabId: string) =>
+    ipcRenderer.invoke("browser:stop-find-in-page", tabId),
+
+  setZoomFactor: (tabId: string, factor: number) =>
+    ipcRenderer.invoke("browser:set-zoom-factor", tabId, factor),
+
   updateSession: (tabId: string, details: SessionDetails) =>
     ipcRenderer.invoke("browser:update-session", tabId, details),
 
@@ -43,6 +58,28 @@ const browserApi: BrowserApi = {
     ipcRenderer.on("browser:state", listener);
     return () => {
       ipcRenderer.removeListener("browser:state", listener);
+    };
+  },
+
+  onFindInPageResult: (callback: (result: FindInPageResult) => void) => {
+    const listener = (_event: IpcRendererEvent, result: FindInPageResult) => {
+      callback(result);
+    };
+
+    ipcRenderer.on("browser:find-result", listener);
+    return () => {
+      ipcRenderer.removeListener("browser:find-result", listener);
+    };
+  },
+
+  onFindRequested: (callback: (tabId: string) => void) => {
+    const listener = (_event: IpcRendererEvent, tabId: string) => {
+      callback(tabId);
+    };
+
+    ipcRenderer.on("browser:find-request", listener);
+    return () => {
+      ipcRenderer.removeListener("browser:find-request", listener);
     };
   }
 };
