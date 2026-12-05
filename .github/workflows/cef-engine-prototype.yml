@@ -1159,49 +1159,47 @@ jobs:
             $popupServerErrorLog = Join-Path $env:TEMP "ai-browser-cef-popup-server-error.log"
             New-Item -ItemType Directory -Force -Path $popupSiteRoot | Out-Null
             Remove-Item -LiteralPath $popupProfileRoot -Recurse -Force -ErrorAction SilentlyContinue
-            $parentHtml = @'
-            <!doctype html>
-            <html><head><meta charset="utf-8"><title>CEF popup parent</title></head>
-            <body><button id="open" style="width:260px;height:110px;margin:20px">Open account popup</button>
-            <script>
-            (() => {
-              const profile = new URLSearchParams(location.search).get("profile");
-              window.addEventListener("message", event => {
-                if (event.origin !== location.origin) return;
-                if (event.data !== `AI_BROWSER_POPUP_RESULT|${profile}`) return;
-                console.log(`AI_BROWSER_POPUP_RESULT|${profile}|${event.origin}|${event.data}`);
-                event.source.postMessage(`AI_BROWSER_POPUP_ACK|${profile}`, event.origin);
-              });
-              document.getElementById("open").addEventListener("click", () => {
-                const popup = window.open(`/popup-child.html?profile=${profile}`,
-                  `ai-browser-popup-${profile}`, "width=520,height=360");
-                if (!popup) console.log(`AI_BROWSER_POPUP_BLOCKED|${profile}`);
-              });
-            })();
-            </script></body></html>
-            '@
-            $childHtml = @'
-            <!doctype html>
-            <html><head><meta charset="utf-8"><title>CEF popup child</title></head>
-            <body><main id="state">Popup opened</main><script>
-            (() => {
-              const profile = new URLSearchParams(location.search).get("profile");
-              window.addEventListener("message", event => {
-                if (event.origin === location.origin &&
-                    event.data === `AI_BROWSER_POPUP_ACK|${profile}`) {
-                  window.close();
-                }
-              });
-              window.addEventListener("load", () => {
-                window.setTimeout(() => {
-                  if (window.opener) {
-                    window.opener.postMessage(`AI_BROWSER_POPUP_RESULT|${profile}`, location.origin);
-                  }
-                }, 400);
-              });
-            })();
-            </script></body></html>
-            '@
+            $parentHtml = @(
+              '<!doctype html>'
+              '<html><head><meta charset="utf-8"><title>CEF popup parent</title></head>'
+              '<body><button id="open" style="width:260px;height:110px;margin:20px">Open account popup</button>'
+              '<script>'
+              '(() => {'
+              '  const profile = new URLSearchParams(location.search).get("profile");'
+              '  window.addEventListener("message", event => {'
+              '    if (event.origin !== location.origin) return;'
+              '    if (event.data !== `AI_BROWSER_POPUP_RESULT|${profile}`) return;'
+              '    console.log(`AI_BROWSER_POPUP_RESULT|${profile}|${event.origin}|${event.data}`);'
+              '    event.source.postMessage(`AI_BROWSER_POPUP_ACK|${profile}`, event.origin);'
+              '  });'
+              '  document.getElementById("open").addEventListener("click", () => {'
+              '    const popup = window.open(`/popup-child.html?profile=${profile}`, `ai-browser-popup-${profile}`, "width=520,height=360");'
+              '    if (!popup) console.log(`AI_BROWSER_POPUP_BLOCKED|${profile}`);'
+              '  });'
+              '})();'
+              '</script></body></html>'
+            ) -join [Environment]::NewLine
+            $childHtml = @(
+              '<!doctype html>'
+              '<html><head><meta charset="utf-8"><title>CEF popup child</title></head>'
+              '<body><main id="state">Popup opened</main><script>'
+              '(() => {'
+              '  const profile = new URLSearchParams(location.search).get("profile");'
+              '  window.addEventListener("message", event => {'
+              '    if (event.origin === location.origin && event.data === `AI_BROWSER_POPUP_ACK|${profile}`) {'
+              '      window.close();'
+              '    }'
+              '  });'
+              '  window.addEventListener("load", () => {'
+              '    window.setTimeout(() => {'
+              '      if (window.opener) {'
+              '        window.opener.postMessage(`AI_BROWSER_POPUP_RESULT|${profile}`, location.origin);'
+              '      }'
+              '    }, 400);'
+              '  });'
+              '})();'
+              '</script></body></html>'
+            ) -join [Environment]::NewLine
             Set-Content -LiteralPath (Join-Path $popupSiteRoot "popup-test.html") -Value $parentHtml -Encoding utf8
             Set-Content -LiteralPath (Join-Path $popupSiteRoot "popup-child.html") -Value $childHtml -Encoding utf8
             $popupServer = Start-Process -FilePath python -ArgumentList @(
