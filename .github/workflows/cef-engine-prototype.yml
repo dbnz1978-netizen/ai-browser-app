@@ -1017,11 +1017,42 @@ jobs:
               }
             }
 
+            # Capture the complete descendant process tree while the browser
+            # window is still alive. This distinguishes a renderer that never
+            # starts from one that starts but cannot reach the CEF loader.
+            $processTree = @()
+            try {
+              $allProcesses = @(Get-CimInstance Win32_Process)
+              $frontier = @([int]$process.Id)
+              for ($depth = 0; $depth -lt 8; $depth++) {
+                $children = @($allProcesses | Where-Object {
+                  $frontier -contains [int]$_.ParentProcessId
+                })
+                if ($children.Count -eq 0) { break }
+                foreach ($child in $children) {
+                  $processTree += $child
+                  $commandLine = [string]$child.CommandLine
+                  if ($commandLine.Length -gt 1200) {
+                    $commandLine = $commandLine.Substring(0, 1200) + "...[truncated]"
+                  }
+                  Write-Host "[CEF-PROCESS-TREE] PID=$($child.ProcessId) Parent=$($child.ParentProcessId) CommandLine=$commandLine"
+                }
+                $frontier = @($children | ForEach-Object { [int]$_.ProcessId })
+              }
+            } catch {
+              Write-Host "[CEF-PROCESS-TREE] Snapshot failed: $($_.Exception.Message)"
+            }
+            $rendererSeen = @($processTree | Where-Object {
+              [string]$_.CommandLine -match '(?:^|\\s)--type=renderer(?:\\s|$)'
+            }).Count -gt 0
+            Write-Host "[CEF-PROCESS-TREE] Renderer child process observed=$rendererSeen; descendants=$($processTree.Count)"
+
             $hasMainLoader = $loaderTrace -match "cef-library-loaded-main"
             $hasSignatureValidation = $loaderTrace -match "cef-code-signatures-validated"
             $hasSubprocessLoader = $loaderTrace -match "cef-library-loaded-subprocess"
             $hasRendererLoader = $loaderTrace -match "cef-library-loaded-renderer"
-            Write-Host "[CEF-SANDBOX] Loader trace marker summary: main=$hasMainLoader signatures=$hasSignatureValidation subprocess=$hasSubprocessLoader renderer=$hasRendererLoader"
+            $hasRendererBeforeLoader = $loaderTrace -match "cef-process-renderer-before-loader"
+            Write-Host "[CEF-SANDBOX] Loader trace marker summary: main=$hasMainLoader signatures=$hasSignatureValidation subprocess=$hasSubprocessLoader renderer-process-before-loader=$hasRendererBeforeLoader renderer-loader=$hasRendererLoader"
             Write-Host "[CEF-SANDBOX] Complete early loader trace:"
             if (Test-Path -LiteralPath $tempTrace -PathType Leaf) {
               Get-Content -LiteralPath $tempTrace | ForEach-Object { Write-Host "[CEF-LOADER-TRACE] $_" }
