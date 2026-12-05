@@ -809,10 +809,42 @@ jobs:
           $env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY = "0"
           Remove-Item Env:AI_BROWSER_CEF_COOKIE_TEST_MODE -ErrorAction SilentlyContinue
 
+          # Reuse the local HTTP storage probe created by the preceding
+          # isolated-web-storage step. Loading a real origin forces Chromium
+          # to create renderer processes instead of leaving all views blank.
+          $siteRoot = Join-Path $env:TEMP "ai-browser-cef-storage-site"
+          $baseUrl = "http://127.0.0.1:18765/storage-test.html"
+          $serverLog = Join-Path $env:TEMP "ai-browser-cef-sandbox-server.log"
+          $serverErrorLog = Join-Path $env:TEMP "ai-browser-cef-sandbox-server-error.log"
+          $server = $null
           $process = $null
           $testCertThumbprint = $null
           $testCertFile = Join-Path $env:TEMP "ai-browser-cef-ci-signing.cer"
           try {
+            foreach ($probeFile in @("storage-test.html", "storage-test-sw.js")) {
+              $probePath = Join-Path $siteRoot $probeFile
+              if (-not (Test-Path -LiteralPath $probePath -PathType Leaf)) {
+                throw "The local HTTP storage probe is missing: $probePath"
+              }
+            }
+            $server = Start-Process -FilePath "python" -ArgumentList @(
+              "-m", "http.server", "18765", "--bind", "127.0.0.1", "--directory", $siteRoot
+            ) -PassThru -WindowStyle Hidden -RedirectStandardOutput $serverLog -RedirectStandardError $serverErrorLog
+            $serverReady = $false
+            for ($attempt = 0; $attempt -lt 20; $attempt++) {
+              Start-Sleep -Milliseconds 500
+              try {
+                $response = Invoke-WebRequest -Uri $baseUrl -UseBasicParsing -TimeoutSec 2
+                if ($response.StatusCode -eq 200) { $serverReady = $true; break }
+              } catch {}
+              $server.Refresh()
+              if ($server.HasExited) { throw "Local HTTP probe server exited unexpectedly." }
+            }
+            if (-not $serverReady) { throw "Local HTTP probe server did not become ready." }
+            $env:AI_BROWSER_CEF_STORAGE_TEST_MODE = "write"
+            $env:AI_BROWSER_CEF_STORAGE_TEST_URL = $baseUrl
+            Write-Host "[CEF-SANDBOX] Local HTTP origin is ready; three isolated profiles will navigate to it."
+
             # Temporary test signing exercises the strict Authenticode path
             # without embedding a private release key in the repository.
             Write-Host "[CEF-SANDBOX] Creating a temporary trusted CI code-signing certificate."
@@ -943,20 +975,46 @@ jobs:
             # renderer subprocess has entered the signed loader path. Closing
             # the window at profile readiness can otherwise race renderer start.
             $loaderTrace = ""
+            $smoke = ""
             $rendererLoaderReady = $false
-            for ($attempt = 0; $attempt -lt 45; $attempt++) {
+            $storageProbeReady = $false
+            $storageMarkers = @(
+              "profile-storage-write-verified-1",
+              "profile-storage-write-verified-2",
+              "profile-storage-write-verified-3"
+            )
+            # Wait for signed renderer startup AND successful JavaScript
+            # execution on the local HTTP origin in every independent profile.
+            for ($attempt = 0; $attempt -lt 90; $attempt++) {
               if (Test-Path -LiteralPath $tempTrace -PathType Leaf) {
                 $loaderTrace = Get-Content -LiteralPath $tempTrace -Raw
                 if ($loaderTrace -match "cef-library-loaded-subprocess" -and
                     $loaderTrace -match "cef-library-loaded-renderer") {
                   $rendererLoaderReady = $true
-                  break
                 }
               }
+              if (Test-Path -LiteralPath $trace -PathType Leaf) {
+                $smoke = Get-Content -LiteralPath $trace -Raw
+                $storageProbeReady = $true
+                foreach ($required in $storageMarkers) {
+                  if ($smoke -notmatch [regex]::Escape($required)) {
+                    $storageProbeReady = $false
+                    break
+                  }
+                }
+              }
+              if ($rendererLoaderReady -and $storageProbeReady) { break }
 
               $process.Refresh()
               if ($process.HasExited) { break }
               Start-Sleep -Seconds 1
+            }
+
+            Write-Host "[CEF-SANDBOX] Renderer loader ready=$rendererLoaderReady; local storage probe ready=$storageProbeReady"
+            if (-not $rendererLoaderReady -or -not $storageProbeReady) {
+              if (Test-Path -LiteralPath $serverErrorLog -PathType Leaf) {
+                Get-Content -LiteralPath $serverErrorLog -Tail 40 | Write-Host
+              }
             }
 
             $hasMainLoader = $loaderTrace -match "cef-library-loaded-main"
@@ -980,7 +1038,10 @@ jobs:
               "browser-created-1",
               "browser-created-2",
               "browser-created-3",
-              "profile-manager-search-cleared-3"
+              "profile-manager-search-cleared-3",
+              "profile-storage-write-verified-1",
+              "profile-storage-write-verified-2",
+              "profile-storage-write-verified-3"
             )) {
               if ($smoke -notmatch [regex]::Escape($required)) {
                 throw "Sandbox smoke test is missing marker: $required"
@@ -1009,9 +1070,15 @@ jobs:
             Remove-Item Env:AI_BROWSER_CEF_COOKIE_TEST_MODE -ErrorAction SilentlyContinue
             Remove-Item Env:AI_BROWSER_CEF_SANDBOX_BUILD -ErrorAction SilentlyContinue
             Remove-Item Env:AI_BROWSER_CEF_BOOTSTRAP_TRACE -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_STORAGE_TEST_MODE -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_STORAGE_TEST_URL -ErrorAction SilentlyContinue
             if ($process) {
               $process.Refresh()
               if (-not $process.HasExited) { & "$env:WINDIR/System32/taskkill.exe" /PID $process.Id /T /F | Out-Null }
+            }
+            if ($server) {
+              $server.Refresh()
+              if (-not $server.HasExited) { & "$env:WINDIR/System32/taskkill.exe" /PID $server.Id /T /F | Out-Null }
             }
             if ($testCertThumbprint) {
               & "$env:WINDIR\System32\certutil.exe" -delstore Root $testCertThumbprint | Out-Null
