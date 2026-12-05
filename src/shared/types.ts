@@ -6,6 +6,7 @@ export interface BrowserTab {
   sessionColor: string;
   title: string;
   url: string;
+  zoomFactor: number;
   isLoading: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
@@ -64,6 +65,20 @@ export interface SessionDetails {
   sessionColor: string;
 }
 
+export interface FindInPageOptions {
+  forward?: boolean;
+  findNext?: boolean;
+  matchCase?: boolean;
+}
+
+export interface FindInPageResult {
+  tabId: string;
+  requestId: number;
+  activeMatchOrdinal: number;
+  matches: number;
+  finalUpdate: boolean;
+}
+
 export interface BrowserApi {
   getState(): Promise<BrowserSnapshot>;
   createTab(): Promise<void>;
@@ -74,11 +89,16 @@ export interface BrowserApi {
   goBack(tabId: string): Promise<void>;
   goForward(tabId: string): Promise<void>;
   reload(tabId: string): Promise<void>;
+  findInPage(tabId: string, text: string, options?: FindInPageOptions): Promise<void>;
+  stopFindInPage(tabId: string): Promise<void>;
+  setZoomFactor(tabId: string, factor: number): Promise<void>;
   updateSession(tabId: string, details: SessionDetails): Promise<void>;
   respondToPermission(requestId: string, granted: boolean): Promise<void>;
   downloadAction(downloadId: string, action: BrowserDownloadAction): Promise<void>;
   clearDownloadHistory(): Promise<void>;
   onStateChanged(callback: (snapshot: BrowserSnapshot) => void): () => void;
+  onFindInPageResult(callback: (result: FindInPageResult) => void): () => void;
+  onFindRequested(callback: (tabId: string) => void): () => void;
 }
 
 export const BROWSER_STATE_SCHEMA = "ai-browser-state/v1";
