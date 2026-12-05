@@ -71,9 +71,12 @@ void AppendBootstrapTrace(const std::string& message) {
     if (temp_length == 0 || temp_length >= buffer.size()) {
       return;
     }
+    // Sandboxed renderer processes may not inherit the custom trace
+    // environment variable. Use the same low-integrity CI directory as the
+    // configured path so the fallback remains writable by restricted tokens.
     trace_path = std::filesystem::path(
         std::wstring(buffer.data(), temp_length)) /
-        L"ai-browser-cef-bootstrap.trace";
+        L"ai-browser-cef-bootstrap-logs" / L"loader.trace";
   }
 
   std::ofstream trace(trace_path, std::ios::binary | std::ios::app);
@@ -137,28 +140,36 @@ bool VerifyCodeSigningAndLoad(CefScopedLibraryLoader& library_loader,
     return false;
   }
 
+  const std::wstring command_line = GetCommandLineW();
+  const int command_line_length = static_cast<int>(command_line.size());
+  const int utf8_length = command_line_length > 0
+      ? WideCharToMultiByte(CP_UTF8, 0, command_line.data(),
+                            command_line_length, nullptr, 0, nullptr, nullptr)
+      : 0;
+  std::string command_line_utf8;
+  if (utf8_length > 0) {
+    command_line_utf8.assign(static_cast<size_t>(utf8_length), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, command_line.data(),
+                        command_line_length, command_line_utf8.data(),
+                        utf8_length, nullptr, nullptr);
+    AppendBootstrapTrace("cef-process-command-line-before-loader:" +
+                         command_line_utf8);
+  } else {
+    AppendBootstrapTrace("cef-process-command-line-before-loader-unavailable");
+  }
+
+  const bool is_renderer =
+      command_line.find(L"--type=renderer") != std::wstring::npos;
+  if (is_renderer) {
+    AppendBootstrapTrace("cef-process-renderer-before-loader");
+  }
+
   if (library_loader.LoadInSubProcessAssert(version_info)) {
     AppendBootstrapTrace("cef-library-loaded-subprocess");
-    const std::wstring command_line = GetCommandLineW();
-    const int command_line_length = static_cast<int>(command_line.size());
-    const int utf8_length = command_line_length > 0
-        ? WideCharToMultiByte(CP_UTF8, 0, command_line.data(),
-                              command_line_length, nullptr, 0, nullptr, nullptr)
-        : 0;
-    if (utf8_length > 0) {
-      std::string command_line_utf8(static_cast<size_t>(utf8_length), '\0');
-      WideCharToMultiByte(CP_UTF8, 0, command_line.data(),
-                          command_line_length, command_line_utf8.data(),
-                          utf8_length, nullptr, nullptr);
-      AppendBootstrapTrace("cef-subprocess-command-line:" + command_line_utf8);
-    } else {
-      AppendBootstrapTrace("cef-subprocess-command-line-unavailable");
-    }
 
-    // Keep this diagnostic intentionally strict. The raw subprocess command
-    // line is recorded above so CI can distinguish a missing renderer process
-    // from a command-line parsing mismatch without weakening signature checks.
-    if (command_line.find(L"--type=renderer") != std::wstring::npos) {
+    // A renderer-specific marker is written only after the strict CEF loader
+    // accepts this process and verifies the libcef version/signature path.
+    if (is_renderer) {
       AppendBootstrapTrace("cef-library-loaded-renderer");
     } else if (command_line.find(L"renderer") != std::wstring::npos) {
       AppendBootstrapTrace("cef-subprocess-command-line-mentions-renderer");
@@ -167,6 +178,8 @@ bool VerifyCodeSigningAndLoad(CefScopedLibraryLoader& library_loader,
     }
     return true;
   }
+
+  AppendBootstrapTrace("cef-library-loader-not-subprocess");
 
   std::string executable_thumbprint;
   const std::wstring& executable_path = cef_util::GetExePath();
