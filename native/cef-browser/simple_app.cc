@@ -122,7 +122,7 @@ class PopupWindowDelegate final : public CefWindowDelegate {
   }
 
   cef_runtime_style_t GetWindowRuntimeStyle() override {
-    return CEF_RUNTIME_STYLE_ALLOY;
+    return CEF_RUNTIME_STYLE_CHROME;
   }
 
  private:
@@ -451,11 +451,11 @@ class BrowserWindow final : public CefWindowDelegate,
   }
 
   cef_runtime_style_t GetWindowRuntimeStyle() override {
-    return CEF_RUNTIME_STYLE_ALLOY;
+    return CEF_RUNTIME_STYLE_CHROME;
   }
 
   cef_runtime_style_t GetBrowserRuntimeStyle() override {
-    return CEF_RUNTIME_STYLE_ALLOY;
+    return CEF_RUNTIME_STYLE_CHROME;
   }
 
   bool OnPopupBrowserViewCreated(
