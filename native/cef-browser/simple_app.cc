@@ -656,6 +656,11 @@ class BrowserWindow final : public CefWindowDelegate,
       return true;
     }
 
+    if (IsDownloadControlsTestEnabled() &&
+        download_controls_primary_id_ == 0) {
+      download_controls_primary_id_ = download_item->GetId();
+    }
+
     try {
       const auto download_root = GetDownloadRoot();
       std::filesystem::create_directories(download_root);
@@ -732,8 +737,31 @@ class BrowserWindow final : public CefWindowDelegate,
         entry->paused = false;
         UpdateDownloadEntryRow(*entry);
       }
-      if (IsDownloadTestEnabled()) {
+      if (IsDownloadControlsTestEnabled() &&
+          download_id != download_controls_primary_id_) {
+        if (download_controls_test_phase_ == 3) {
+          download_controls_test_phase_ = 4;
+          download_controls_test_completed_ = true;
+          if (entry) {
+            entry->callback = nullptr;
+            UpdateDownloadEntryRow(*entry);
+          }
+          WriteSmokeTrace(profile_root_,
+                          "download-manager-controls-cancelled");
+          WriteSmokeTrace(profile_root_,
+                          "download-manager-controls-verified");
+          WriteSmokeReadyMarker();
+        } else {
+          download_controls_test_failed_ = true;
+          WriteSmokeTrace(profile_root_,
+                          "download-manager-controls-unexpected-cancel");
+        }
+      } else if (IsDownloadTestEnabled()) {
         download_test_failed_ = true;
+      }
+      if (entry && entry->completed) {
+        entry->callback = nullptr;
+        UpdateDownloadEntryRow(*entry);
       }
       return;
     }
@@ -745,8 +773,17 @@ class BrowserWindow final : public CefWindowDelegate,
         entry->paused = false;
         UpdateDownloadEntryRow(*entry);
       }
-      if (IsDownloadTestEnabled()) {
+      if (IsDownloadControlsTestEnabled() &&
+          download_id != download_controls_primary_id_) {
+        download_controls_test_failed_ = true;
+        WriteSmokeTrace(profile_root_,
+                        "download-manager-controls-download-interrupted");
+      } else if (IsDownloadTestEnabled()) {
         download_test_failed_ = true;
+      }
+      if (entry) {
+        entry->callback = nullptr;
+        UpdateDownloadEntryRow(*entry);
       }
       return;
     }
@@ -764,6 +801,7 @@ class BrowserWindow final : public CefWindowDelegate,
         entry->received_bytes = download_item->GetReceivedBytes();
         entry->total_bytes = download_item->GetTotalBytes();
         entry->speed = 0;
+        entry->callback = nullptr;
         UpdateDownloadEntryRow(*entry);
       }
       WriteSmokeTrace(
@@ -787,9 +825,25 @@ class BrowserWindow final : public CefWindowDelegate,
           WriteSmokeReadyMarker();
         }
       }
+      if (IsDownloadControlsTestEnabled() &&
+          download_id == download_controls_primary_id_ &&
+          !download_controls_test_started_) {
+        download_controls_test_started_ = true;
+        SetDownloadManagerVisible(true);
+        if (browser && browser->GetHost()) {
+          browser->GetHost()->StartDownload(GetDownloadControlsTestUrl());
+          WriteSmokeTrace(profile_root_,
+                          "download-manager-controls-secondary-requested");
+        } else {
+          download_controls_test_failed_ = true;
+          WriteSmokeTrace(profile_root_,
+                          "download-manager-controls-browser-unavailable");
+        }
+      }
       return;
     }
 
+    AdvanceDownloadControlsSmokeTest(download_item, entry);
     const int percent = download_item->GetPercentComplete();
     if (entry) {
       entry->percent = percent;
@@ -1562,6 +1616,49 @@ class BrowserWindow final : public CefWindowDelegate,
 
   static constexpr int kRootPanelId = 99;
 
+  void AdvanceDownloadControlsSmokeTest(
+      CefRefPtr<CefDownloadItem> download_item,
+      DownloadEntry* entry) {
+    CEF_REQUIRE_UI_THREAD();
+    if (!IsDownloadControlsTestEnabled() || !download_item ||
+        !entry || entry->id == download_controls_primary_id_ ||
+        download_controls_test_failed_ ||
+        download_controls_test_completed_ || !entry->callback ||
+        !download_item->IsInProgress()) {
+      return;
+    }
+
+    if (download_controls_test_phase_ == 0 &&
+        download_item->GetReceivedBytes() > 0 &&
+        !download_item->IsPaused() && entry->pause_button) {
+      download_controls_paused_bytes_ = download_item->GetReceivedBytes();
+      download_controls_test_phase_ = 1;
+      SetDownloadManagerVisible(true);
+      OnButtonPressed(entry->pause_button);
+      WriteSmokeTrace(profile_root_, "download-manager-controls-pause-requested");
+      return;
+    }
+
+    if (download_controls_test_phase_ == 1 && download_item->IsPaused() &&
+        entry->pause_button) {
+      download_controls_test_phase_ = 2;
+      WriteSmokeTrace(profile_root_, "download-manager-controls-paused");
+      OnButtonPressed(entry->pause_button);
+      WriteSmokeTrace(profile_root_, "download-manager-controls-resume-requested");
+      return;
+    }
+
+    if (download_controls_test_phase_ == 2 &&
+        !download_item->IsPaused() &&
+        download_item->GetReceivedBytes() > download_controls_paused_bytes_ &&
+        entry->cancel_button) {
+      download_controls_test_phase_ = 3;
+      WriteSmokeTrace(profile_root_, "download-manager-controls-resumed");
+      OnButtonPressed(entry->cancel_button);
+      WriteSmokeTrace(profile_root_, "download-manager-controls-cancel-requested");
+    }
+  }
+
   DownloadEntry* FindDownloadEntry(uint32_t download_id) {
     for (auto& entry : downloads_) {
       if (entry.id == download_id) {
@@ -2314,6 +2411,9 @@ class BrowserWindow final : public CefWindowDelegate,
   static std::string GetDownloadTestUrl() {
     return "http://127.0.0.1:18767/download-payload.bin";
   }
+  static std::string GetDownloadControlsTestUrl() {
+    return "http://127.0.0.1:18767/download-controls.bin";
+  }
   static std::string GetFileUploadTestUrl() {
     return "http://127.0.0.1:18768/file-upload-test.html";
   }
@@ -2338,6 +2438,13 @@ class BrowserWindow final : public CefWindowDelegate,
     wchar_t flag[8] = {};
     const DWORD length = GetEnvironmentVariableW(
         L"AI_BROWSER_CEF_DOWNLOAD_TEST", flag,
+        static_cast<DWORD>(sizeof(flag) / sizeof(flag[0])));
+    return IsSmokeTestEnabled() && length == 1 && flag[0] == L'1';
+  }
+  bool IsDownloadControlsTestEnabled() const {
+    wchar_t flag[8] = {};
+    const DWORD length = GetEnvironmentVariableW(
+        L"AI_BROWSER_CEF_DOWNLOAD_CONTROLS_TEST", flag,
         static_cast<DWORD>(sizeof(flag) / sizeof(flag[0])));
     return IsSmokeTestEnabled() && length == 1 && flag[0] == L'1';
   }
@@ -3183,6 +3290,9 @@ class BrowserWindow final : public CefWindowDelegate,
           !AllProfileStorageTestsSucceeded())) ||
         (IsDownloadTestEnabled() &&
          (!download_test_completed_ || download_test_failed_)) ||
+        (IsDownloadControlsTestEnabled() &&
+         (!download_controls_test_completed_ ||
+          download_controls_test_failed_)) ||
         (IsFileUploadTestEnabled() &&
          (!file_dialog_test_selected_ || !file_upload_test_completed_ ||
           file_upload_test_failed_))) {
@@ -3452,6 +3562,12 @@ class BrowserWindow final : public CefWindowDelegate,
   bool download_test_started_ = false;
   bool download_test_completed_ = false;
   bool download_test_failed_ = false;
+  bool download_controls_test_started_ = false;
+  bool download_controls_test_completed_ = false;
+  bool download_controls_test_failed_ = false;
+  uint32_t download_controls_primary_id_ = 0;
+  int download_controls_test_phase_ = 0;
+  int64_t download_controls_paused_bytes_ = 0;
   bool file_upload_test_started_ = false;
   bool file_dialog_test_selected_ = false;
   bool file_upload_test_completed_ = false;
