@@ -168,6 +168,78 @@ jobs:
             throw "Private key or secret-like files must never be included in the CEF package."
           }
 
+          # Exercise the user's opt-in preparation helper on a disposable copy.
+          # The ZIP itself remains unsigned; the test certificate and signed
+          # validation copy are removed before the artifact is uploaded.
+          $validationRoot = Join-Path $env:RUNNER_TEMP "AI-Browser-CEF-Local-Preview-Signature-Test"
+          $validationThumbprint = $null
+          try {
+            Remove-Item -LiteralPath $validationRoot -Recurse -Force -ErrorAction SilentlyContinue
+            New-Item -ItemType Directory -Path $validationRoot -Force | Out-Null
+            Copy-Item -Path (Join-Path $packageRoot "*") -Destination $validationRoot -Recurse -Force
+
+            $prepareScript = Join-Path $validationRoot "Prepare-CefLocalPreview.ps1"
+            & $prepareScript -PackagePath $validationRoot -InstallCurrentUserTrust
+            if ($LASTEXITCODE -ne 0) {
+              throw "Local preview signing helper returned a failure exit code."
+            }
+
+            $publicCertificate = Join-Path $validationRoot "AI-Browser-Local-Preview.cer"
+            if (-not (Test-Path -LiteralPath $publicCertificate -PathType Leaf)) {
+              throw "Local preview helper did not export its public certificate."
+            }
+            $certificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new((Resolve-Path -LiteralPath $publicCertificate).Path)
+            $validationThumbprint = $certificate.Thumbprint
+
+            foreach ($storeName in @("Root", "TrustedPublisher")) {
+              $stored = Get-ChildItem -Path "Cert:\CurrentUser\$storeName" |
+                Where-Object { $_.Thumbprint -eq $validationThumbprint } |
+                Select-Object -First 1
+              if (-not $stored) {
+                throw "The local preview helper did not add its certificate to CurrentUser\$storeName."
+              }
+            }
+
+            $validationPeFiles = @(
+              Get-ChildItem -LiteralPath $validationRoot -File -Recurse |
+                Where-Object { $_.Extension -in @(".exe", ".dll") } |
+                Sort-Object FullName
+            )
+            if ($validationPeFiles.Count -lt 4) {
+              throw "Local preview signature validation copy contains too few EXE/DLL files."
+            }
+            foreach ($binary in $validationPeFiles) {
+              $signature = Get-AuthenticodeSignature -LiteralPath $binary.FullName
+              if ($signature.Status -ne "Valid" -or -not $signature.SignerCertificate) {
+                throw "Local preview helper did not produce a valid signature for $($binary.Name): $($signature.Status)"
+              }
+            }
+
+            foreach ($requiredName in @("cefsimple.exe", "chrome_elf.dll", "cefsimple.dll")) {
+              $requiredPath = Join-Path $validationRoot $requiredName
+              $requiredSignature = Get-AuthenticodeSignature -LiteralPath $requiredPath
+              if ($requiredSignature.SignerCertificate.Thumbprint -ne $validationThumbprint) {
+                throw "Bootstrap signer identity mismatch for $requiredName."
+              }
+            }
+            Write-Host "[CEF-PACKAGE] Local preview helper verified $($validationPeFiles.Count) EXE/DLL signatures with one bootstrap signer."
+          }
+          finally {
+            if ($validationThumbprint) {
+              $certUtil = Join-Path $env:WINDIR "System32\certutil.exe"
+              foreach ($storeName in @("Root", "TrustedPublisher")) {
+                & $certUtil -user -delstore $storeName $validationThumbprint | Out-Host
+                if ($LASTEXITCODE -ne 0) {
+                  Write-Warning "Could not remove temporary preview certificate from CurrentUser\$storeName."
+                }
+              }
+              Get-ChildItem -Path "Cert:\CurrentUser\My" |
+                Where-Object { $_.Thumbprint -eq $validationThumbprint } |
+                Remove-Item -Force -ErrorAction SilentlyContinue
+            }
+            Remove-Item -LiteralPath $validationRoot -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
           $fileManifest = @(
             Get-ChildItem -LiteralPath $packageRoot -File -Recurse |
               Sort-Object FullName |
