@@ -390,8 +390,17 @@ Windows workflow расширен: после проверки четырёх о
 - `58751b5f08c979768887038c10bfb6cc64f3600b` — общий скрипт проверки;
 - `d044b089c06e1e7c9e221c3be54e6292b0d2198c` — включение проверки всех EXE/DLL в Windows workflow.
 
-Новый прогон Windows CI №122 проверяет это изменение:
+Новый прогон Windows CI №122 завершился успешно:
 https://github.com/dbnz1978-netizen/ai-browser-app/actions/runs/47573017183
+
+В журнале зафиксированы все 19 успешных шагов job. В каталоге production sandbox runtime найдено и проверено **8 PE-файлов: 1 EXE и 7 DLL**. Для каждого `Get-AuthenticodeSignature` сообщил `Valid`, а `signtool verify /pa /all /v` завершился с кодом 0. Итоговый маркер: `[CEF-SIGNATURE] SUCCESS: all 8 EXE/DLL files passed Authenticode and SignTool verification.`
+
+В том же прогоне:
+- CEF download manager повторно скачал 16 384 байта с ожидаемым SHA-256; тесты паузы, продолжения и отмены загрузки прошли;
+- file chooser CI-сценарий передал 32 768 байт на тестовый HTTP сервер, SHA-256 совпал;
+- production sandbox bootstrap получил `sandbox_info`, загрузчик подтвердился в main и renderer, три профиля прошли HTTPS HTTP 200.
+
+Восемь подписей в этом тесте не являются восемью доверенными пользовательскими подписями: семь файлов подписаны краткоживущим self-signed сертификатом CI без timestamp; один `d3dcompiler_47.dll` сохранил действительную подпись Microsoft с timestamp. Тест подтверждает корректность общего verifier и прохождение Windows loader path, но не издателя AI Browser и не доверие SmartScreen.
 
 Текущий тестовый сертификат остаётся исключительно CI-инструментом: он создаётся на одноразовом runner, устанавливается в доверенное хранилище только там и удаляется при очистке. Артефакт с такой подписью не публикуется и не предназначен для установки пользователем.
 
@@ -423,3 +432,44 @@ https://learn.microsoft.com/en-us/windows/win32/seccrypto/using-signtool-to-sign
 ### Следующий шаг
 
 Пока не создаётся публично распространяемый CEF ZIP. Сначала нужно определить юридического издателя (физическое лицо или зарегистрированная организация) и доступный тип доверенного сертификата. После этого в отдельном workflow будет подключён выбранный поставщик подписи, рекурсивная подпись всего набора EXE/DLL с timestamp и обязательная проверка `verify-authenticode.ps1 -RequireTimestamp` до упаковки. Закрытые ключи, PFX, пароли и Azure credentials не передаются в чат и не добавляются в Git.
+
+### Подключение Azure Artifact Signing к GitHub Actions (техническая схема)
+
+Официальный action `azure/artifact-signing-action@v2` версии 2.0.0 поддерживает передачу каталога файлов и рекурсивную обработку фильтра `exe,dll`. В action по умолчанию используется SHA-256 и RFC 3161 timestamp endpoint Microsoft. Для GitHub рекомендуется OIDC с `azure/login@v3`; workflow job должен иметь `permissions: id-token: write` и `contents: read`, а Entra service principal — federated credential для точных GitHub repository/ref/environment claims и роль `Artifact Signing Certificate Profile Signer`.
+
+Схема, которую следует использовать после завершения identity validation и создания профиля подписи:
+
+```yaml
+permissions:
+  id-token: write
+  contents: read
+
+# В job:
+- uses: azure/login@v3
+  with:
+    client-id: ${{ secrets.AZURE_CLIENT_ID }}
+    tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+    subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+- uses: azure/artifact-signing-action@v2
+  with:
+    endpoint: ${{ vars.AZURE_ARTIFACT_SIGNING_ENDPOINT }}
+    signing-account-name: ${{ vars.AZURE_ARTIFACT_SIGNING_ACCOUNT }}
+    certificate-profile-name: ${{ vars.AZURE_ARTIFACT_SIGNING_PROFILE }}
+    files-folder: ${{ github.workspace }}\\cef-runtime
+    files-folder-filter: exe,dll
+    files-folder-recurse: true
+    file-digest: SHA256
+    timestamp-rfc3161: http://timestamp.acs.microsoft.com
+    timestamp-digest: SHA256
+```
+
+После подписи обязательно выполнить `scripts/cef/verify-authenticode.ps1 -Path <runtime> -RequireTimestamp`, затем сформировать ZIP и SHA-256. До такого подтверждения release ZIP не публиковать. В рабочем workflow дополнительно потребуется защищённое GitHub Environment `cef-release-signing` и ограничение federated credential только точным доверенным ref; нельзя разрешать подпись на произвольном pull request или публичной ветке.
+
+В action не нужно передавать PFX или закрытый сертификат: OIDC выдаёт короткоживущий доступ к профилю подписи. На текущем этапе production signing workflow намеренно не активирован: нет подтверждённой identity validation, сертификатного профиля и закреплённых GitHub/Azure permissions. Настоящие значения tenant/client/subscription/account/profile не выдумываются и не записываются в исходники.
+
+Официальные первоисточники и проверенные параметры:
+- Action v2.0.0 и его inputs: https://github.com/Azure/artifact-signing-action
+- OIDC и federated credential: https://github.com/Azure/artifact-signing-action/blob/main/docs/OIDC.md
+- Доступность по типу владельца: https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/code-signing-options
+- Требование платной Azure subscription: https://learn.microsoft.com/en-us/azure/artifact-signing/faq
