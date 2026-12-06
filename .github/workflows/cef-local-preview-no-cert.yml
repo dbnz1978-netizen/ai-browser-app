@@ -1,0 +1,341 @@
+name: CEF Local Preview Without Certificate
+
+on:
+  push:
+    branches:
+      - work/cef-no-cert-preview
+    paths:
+      - ".github/workflows/cef-local-preview-no-cert.yml"
+      - "native/cef-browser/**"
+      - "docs/CEF_NO_CERT_PREVIEW_RU.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cef-no-cert-preview-\${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    name: Build, smoke-test and package CEF without certificate checks
+    runs-on: windows-2022
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout CEF preview sources
+        uses: actions/checkout@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Install CEF Python dependency
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check six
+          python -c "from six.moves import configparser; print('six.moves is available')"
+
+      - name: Checkout pinned CEF project
+        shell: pwsh
+        run: |
+          $cefProjectCommit = "28d4167bffdc570a09814e08e13c7909aa98211e"
+          git clone --filter=blob:none https://github.com/chromiumembedded/cef-project.git third_party/cef-project
+          if ($LASTEXITCODE -ne 0) { throw "CEF project clone failed." }
+          git -C third_party/cef-project checkout --detach $cefProjectCommit
+          if ($LASTEXITCODE -ne 0) { throw "Pinned CEF project checkout failed." }
+          "CEF_PROJECT_COMMIT=$cefProjectCommit" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Configure CEF without sandbox or bootstrap
+        shell: pwsh
+        run: |
+          cmake -S third_party/cef-project -B cef-no-cert-build -G "Visual Studio 17 2022" -A x64 -DWITH_EXAMPLES=OFF -DUSE_SANDBOX=OFF
+          if ($LASTEXITCODE -ne 0) { throw "CEF no-sandbox CMake configuration failed." }
+          $cache = Get-Content -LiteralPath "cef-no-cert-build/CMakeCache.txt" -Raw
+          if ($cache -notmatch "USE_SANDBOX:BOOL=OFF") {
+            throw "Refusing to build a package unless USE_SANDBOX is OFF."
+          }
+          Write-Host "[CEF-NO-CERT] CEF configured with USE_SANDBOX=OFF."
+
+      - name: Install and validate AI Browser CEF host sources
+        shell: pwsh
+        run: |
+          $roots = @(Get-ChildItem "third_party/cef-project/third_party/cef" -Directory -Filter "cef_binary_*_windows64")
+          if ($roots.Count -ne 1) { throw "Expected one extracted Windows x64 CEF source distribution." }
+          $target = Join-Path $roots[0].FullName "tests/cefsimple"
+          if (-not (Test-Path -LiteralPath (Join-Path $target "CMakeLists.txt") -PathType Leaf)) {
+            throw "CEF cefsimple source project is missing: $target"
+          }
+
+          foreach ($name in @("simple_app.h", "simple_app.cc", "cefsimple_win.cc")) {
+            $source = Join-Path "native/cef-browser" $name
+            $destination = Join-Path $target $name
+            if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing AI Browser CEF source: $source" }
+            Copy-Item -LiteralPath $source -Destination $destination -Force
+            $sourceHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $source).Hash
+            $targetHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $destination).Hash
+            if ($sourceHash -ne $targetHash) { throw "CEF source replacement verification failed: $name" }
+            Write-Host "[CEF-NO-CERT] Installed $name SHA-256=$targetHash"
+          }
+
+          $entrypoint = Get-Content -LiteralPath (Join-Path $target "cefsimple_win.cc") -Raw
+          foreach ($forbidden in @(
+            "CefScopedLibraryLoader",
+            "LoadInSubProcessAssert",
+            "LoadInMainAssert",
+            "ValidateCodeSigningAssert",
+            "cef_certificate_util",
+            "CefScopedSandboxInfo",
+            "CEF_USE_BOOTSTRAP",
+            "CEF_USE_SANDBOX",
+            "cef_library_loader.h",
+            "cef_sandbox_win.h"
+          )) {
+            if ($entrypoint.Contains($forbidden)) {
+              throw "The CEF entrypoint still contains a forbidden bootstrap, loader, signature, or sandbox component: $forbidden"
+            }
+          }
+          if ($entrypoint -notmatch "settings\.no_sandbox\s*=\s*true" -or
+              $entrypoint -notmatch "CefExecuteProcess\(main_args,\s*nullptr,\s*nullptr\)" -or
+              $entrypoint -notmatch "CefInitialize\(main_args,\s*settings,\s*app\.get\(\),\s*nullptr\)") {
+            throw "The CEF entrypoint is not using the direct no-sandbox/no-loader startup path."
+          }
+
+          $appSource = Get-Content -LiteralPath (Join-Path $target "simple_app.cc") -Raw
+          foreach ($requiredMarker in @(
+            "profile-request-contexts-isolated",
+            "RunProfileManagerSmokeTestIfReady",
+            "profile-manager-search-matched-3",
+            "profile-manager-backup-recovery-verified",
+            "AI_BROWSER_STORAGE_RESULT|",
+            "AllProfileStorageTestsSucceeded"
+          )) {
+            if (-not $appSource.Contains($requiredMarker)) {
+              throw "The AI Browser profile/session implementation is missing a required marker: $requiredMarker"
+            }
+          }
+          Write-Host "[CEF-NO-CERT] Entrypoint contains no CEF signature loader or sandbox initialization."
+
+      - name: Build standalone CEF executable
+        shell: pwsh
+        timeout-minutes: 30
+        run: |
+          cmake --build cef-no-cert-build --config Release --target cefsimple --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw "Standalone CEF host compilation failed." }
+
+      - name: Verify runtime files
+        shell: pwsh
+        run: |
+          $roots = @(Get-ChildItem "cef-no-cert-build/third_party/cef" -Directory -Filter "cef_binary_*_windows64")
+          if ($roots.Count -ne 1) { throw "Expected one extracted CEF distribution." }
+          $output = Join-Path $roots[0].FullName "tests/cefsimple/Release"
+          if (-not (Test-Path -LiteralPath $output -PathType Container)) {
+            throw "CEF runtime output directory is missing: $output"
+          }
+
+          $required = @("cefsimple.exe", "chrome_elf.dll", "libcef.dll", "icudtl.dat", "resources.pak", "locales")
+          foreach ($name in $required) {
+            $file = Join-Path $output $name
+            if (-not (Test-Path -LiteralPath $file)) { throw "Required CEF runtime component is missing: $name" }
+            if ((Get-Item -LiteralPath $file).Length -le 0) { throw "CEF runtime component is empty: $name" }
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash
+            Write-Host "[CEF-FILE] $name SHA-256=$hash"
+          }
+
+          if (@(Get-ChildItem -LiteralPath (Join-Path $output "locales") -Filter "*.pak" -File).Count -eq 0) {
+            throw "CEF locale resources are missing."
+          }
+
+      - name: Smoke-test launch, isolated profiles and cookies
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $roots = @(Get-ChildItem "cef-no-cert-build/third_party/cef" -Directory -Filter "cef_binary_*_windows64")
+          if ($roots.Count -ne 1) { throw "Expected one extracted CEF distribution." }
+          $output = Join-Path $roots[0].FullName "tests/cefsimple/Release"
+          $exe = Join-Path $output "cefsimple.exe"
+          $profileRoot = Join-Path $env:TEMP "ai-browser-cef-no-cert-profile"
+          $env:AI_BROWSER_CEF_PROFILE_ROOT = $profileRoot
+          $env:AI_BROWSER_CEF_SMOKE_TEST = "1"
+          $env:AI_BROWSER_CEF_SMOKE_DYNAMIC_TABS = "1"
+          $env:AI_BROWSER_CEF_SMOKE_PROFILE_MANAGER = "1"
+          $env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY = "1"
+          $env:AI_BROWSER_CEF_COOKIE_TEST_MODE = "write"
+
+          Remove-Item -LiteralPath $profileRoot -Recurse -Force -ErrorAction SilentlyContinue
+          $marker = Join-Path $profileRoot "cef-smoke.ready"
+          $trace = Join-Path $profileRoot "cef-smoke.trace"
+          $startupTrace = Join-Path $output "data/user-data/cef-prototype/cef-startup.trace"
+          $log = Join-Path $output "data/user-data/cef-prototype/cef.log"
+          Remove-Item -LiteralPath $marker,$trace,$startupTrace,$log -Force -ErrorAction SilentlyContinue
+
+          $process = $null
+          try {
+            Write-Host "[CEF-TEST] Starting the standalone executable without local certificates: $exe"
+            $process = Start-Process -FilePath $exe -WorkingDirectory $output -PassThru
+            $ready = $false
+            for ($attempt = 0; $attempt -lt 60; $attempt++) {
+              Start-Sleep -Seconds 1
+              if (Test-Path -LiteralPath $marker -PathType Leaf) { $ready = $true; break }
+              $process.Refresh()
+              if ($process.HasExited) { throw "CEF exited before smoke-test readiness (code $($process.ExitCode))." }
+            }
+
+            if (-not $ready) {
+              foreach ($file in @($startupTrace,$trace,$log)) {
+                if (Test-Path -LiteralPath $file -PathType Leaf) {
+                  Write-Host "[CEF-DIAG] Contents of $file"
+                  Get-Content -LiteralPath $file -Tail 100 | Write-Host
+                }
+              }
+              throw "CEF did not finish its three-profile startup smoke test within 60 seconds."
+            }
+
+            $startup = Get-Content -LiteralPath $startupTrace -Raw
+            if ($startup -notmatch "cef-initialize-succeeded") {
+              throw "CEF did not report successful initialization."
+            }
+            if ($startup -match "signature|library-loader|bootstrap") {
+              throw "The no-certificate build unexpectedly entered a bootstrap/signature-loader path."
+            }
+
+            $smokeTrace = Get-Content -LiteralPath $trace -Raw
+            foreach ($requiredMarker in @(
+              "cookie-write-flushed-3-profiles",
+              "profile-cookie-set-1",
+              "profile-cookie-set-2",
+              "profile-cookie-set-3",
+              "profile-context-initialized-1",
+              "profile-context-initialized-2",
+              "profile-request-contexts-isolated",
+              "both-profile-browser-views-created",
+              "browser-created-1",
+              "browser-created-2",
+              "profile-tab-added-3",
+              "profile-request-contexts-isolated-all-3",
+              "browser-created-3",
+              "profile-metadata-saved-3",
+              "profile-manager-fields-written-3",
+              "profile-manager-search-matched-3",
+              "profile-manager-search-cleared-3"
+            )) {
+              if ($smokeTrace -notmatch [regex]::Escape($requiredMarker)) {
+                throw "CEF profile/session smoke test is missing marker: $requiredMarker"
+              }
+            }
+
+            $metadataPath = Join-Path $profileRoot "profiles.json"
+            if (-not (Test-Path -LiteralPath $metadataPath -PathType Leaf)) { throw "Profile metadata file was not saved." }
+            $profileState = Get-Content -LiteralPath $metadataPath -Raw | ConvertFrom-Json
+            if ($profileState.schema_version -ne 1 -or @($profileState.profiles).Count -ne 3) {
+              throw "CEF did not persist the expected three independent profiles."
+            }
+            $third = @($profileState.profiles | Where-Object { $_.id -eq 3 }) | Select-Object -First 1
+            if (-not $third -or
+                $third.name -ne "Тестовый аккаунт 3" -or
+                $third.description -ne "Менеджер профилей CEF поиск и описание" -or
+                $third.color_index -ne 4) {
+              throw "CEF did not persist the edited metadata for the third profile."
+            }
+            foreach ($account in @("account-1", "account-2", "account-3")) {
+              if (-not (Test-Path -LiteralPath (Join-Path $profileRoot $account) -PathType Container)) {
+                throw "Persistent account profile directory is missing: $account"
+              }
+            }
+
+            if (-not $process.WaitForExit(30000)) { throw "CEF did not close normally after the smoke test." }
+            if ($process.ExitCode -ne 0) { throw "CEF exited with code $($process.ExitCode)." }
+            Write-Host "[CEF-TEST] CEF started without certificates, created three isolated profiles, saved cookies and metadata, and shut down normally."
+          }
+          finally {
+            Remove-Item Env:AI_BROWSER_CEF_SMOKE_TEST -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_PROFILE_ROOT -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_COOKIE_TEST_MODE -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_SMOKE_DYNAMIC_TABS -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_SMOKE_PROFILE_MANAGER -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY -ErrorAction SilentlyContinue
+            if ($process) {
+              $process.Refresh()
+              if (-not $process.HasExited) {
+                & "$env:WINDIR/System32/taskkill.exe" /PID $process.Id /T /F | Out-Null
+              }
+            }
+          }
+
+      - name: Stage portable package without certificates
+        shell: pwsh
+        timeout-minutes: 25
+        run: |
+          $roots = @(Get-ChildItem "cef-no-cert-build/third_party/cef" -Directory -Filter "cef_binary_*_windows64")
+          if ($roots.Count -ne 1) { throw "Expected one extracted CEF distribution." }
+          $cefRoot = $roots[0]
+          $output = Join-Path $cefRoot.FullName "tests/cefsimple/Release"
+          if (-not (Test-Path -LiteralPath (Join-Path $output "cefsimple.exe") -PathType Leaf)) {
+            throw "Standalone CEF executable is missing."
+          }
+
+          # Remove smoke-test profiles and logs before assembling the user's package.
+          Remove-Item -LiteralPath (Join-Path $output "data") -Recurse -Force -ErrorAction SilentlyContinue
+
+          $packageRoot = Join-Path $env:RUNNER_TEMP "AI-Browser-CEF-NoCert-Preview"
+          $archive = Join-Path $env:RUNNER_TEMP "AI-Browser-CEF-NoCert-Preview-Windows-x64.zip"
+          Remove-Item -LiteralPath $packageRoot,$archive -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Path $packageRoot -Force | Out-Null
+          Copy-Item -Path (Join-Path $output "*") -Destination $packageRoot -Recurse -Force
+
+          foreach ($relative in @("data/session-data", "data/user-data", "data/downloads")) {
+            New-Item -ItemType Directory -Path (Join-Path $packageRoot $relative) -Force | Out-Null
+          }
+          Copy-Item -LiteralPath "docs/CEF_NO_CERT_PREVIEW_RU.md" -Destination (Join-Path $packageRoot "README-START-HERE-RU.md") -Force
+
+          $forbiddenFiles = @(Get-ChildItem -LiteralPath $packageRoot -File -Recurse | Where-Object {
+            $_.Extension -in @(".cer", ".pfx", ".p12", ".pem", ".key") -or
+            $_.Name -match "Prepare-CefLocalPreview|Trust-CefLocalPreview|Remove-CefLocalPreviewTrust"
+          })
+          if ($forbiddenFiles.Count -gt 0) {
+            throw "Certificate files or certificate-trust helpers must not be included in this package."
+          }
+
+          $fileManifest = @(
+            Get-ChildItem -LiteralPath $packageRoot -File -Recurse |
+              Sort-Object FullName |
+              ForEach-Object {
+                [ordered]@{
+                  path = $_.FullName.Substring($packageRoot.Length + 1).Replace("\", "/")
+                  size = $_.Length
+                  sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash
+                }
+              }
+          )
+          $manifest = [ordered]@{
+            schema_version = 1
+            product = "AI Browser CEF Local Preview Without Certificate"
+            build_configuration = "Release; USE_SANDBOX=OFF; no CEF bootstrap or Authenticode loader gate; Windows x64"
+            source_commit = $env:GITHUB_SHA
+            cef_project_commit = $env:CEF_PROJECT_COMMIT
+            cef_distribution = $cefRoot.Name
+            signing_state = "unsigned developer preview; no local certificate or CEF signature verification required"
+            created_utc = [DateTime]::UtcNow.ToString("o")
+            files = $fileManifest
+          }
+          $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $packageRoot "bundle-manifest.json") -Encoding utf8
+
+          Compress-Archive -Path (Join-Path $packageRoot "*") -DestinationPath $archive -CompressionLevel Optimal
+          if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) { throw "Portable ZIP archive was not created." }
+          $archiveHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash
+          "$archiveHash  $(Split-Path $archive -Leaf)" | Set-Content -LiteralPath "$archive.sha256" -Encoding ascii
+          Write-Host "[CEF-NO-CERT] ZIP=$archive"
+          Write-Host "[CEF-NO-CERT] SHA256=$archiveHash"
+
+      - name: Upload CEF Local Preview without certificate
+        uses: actions/upload-artifact@v4
+        with:
+          name: AI-Browser-CEF-NoCert-Preview-\${{ github.run_number }}
+          path: |
+            \${{ runner.temp }}/AI-Browser-CEF-NoCert-Preview-Windows-x64.zip
+            \${{ runner.temp }}/AI-Browser-CEF-NoCert-Preview-Windows-x64.zip.sha256
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
