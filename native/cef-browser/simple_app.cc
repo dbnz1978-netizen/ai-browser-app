@@ -1156,6 +1156,7 @@ class BrowserWindow final : public CefWindowDelegate,
       WriteSmokeTrace(profile_root_, "browser-created-" +
                       std::to_string(created_browser_count_));
       VerifyReopenedProfileViewIfNeeded(browser);
+      RunProfileViewLifecycleSmokeTestIfReady();
       WriteSmokeReadyMarker();
     }
   }
@@ -3530,7 +3531,7 @@ class BrowserWindow final : public CefWindowDelegate,
     if (!IsProfileViewLifecycleSmokeTestEnabled() ||
         profile_view_lifecycle_smoke_started_ ||
         profile_view_lifecycle_smoke_failed_ || !browser_views_created_ ||
-        tabs_.size() < 2) {
+        tabs_.size() < 2 || created_browser_count_ < tabs_.size()) {
       return;
     }
     if (IsProfileManagerSmokeTestEnabled() &&
@@ -3542,8 +3543,9 @@ class BrowserWindow final : public CefWindowDelegate,
     const auto browser = tab.browser_view ? tab.browser_view->GetBrowser() : nullptr;
     if (!browser || !browser->GetHost() || !tab.request_context ||
         !tab.cookie_manager) {
-      profile_view_lifecycle_smoke_failed_ = true;
-      WriteSmokeTrace(profile_root_, "profile-view-lifecycle-prerequisites-missing");
+      // BrowserViews can be attached before CEF finishes creating their
+      // Browser objects. OnAfterCreated re-enters this smoke test once all
+      // initial profile browsers are available.
       return;
     }
 
