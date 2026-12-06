@@ -172,6 +172,7 @@ jobs:
           $env:AI_BROWSER_CEF_SMOKE_PROFILE_MANAGER = "1"
           $env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY = "1"
           $env:AI_BROWSER_CEF_COOKIE_TEST_MODE = "write"
+          $env:AI_BROWSER_CEF_NAVIGATION_TEST_URL = "https://example.com/"
 
           Remove-Item -LiteralPath $profileRoot -Recurse -Force -ErrorAction SilentlyContinue
           $marker = Join-Path $profileRoot "cef-smoke.ready"
@@ -228,7 +229,10 @@ jobs:
               "profile-metadata-saved-3",
               "profile-manager-fields-written-3",
               "profile-manager-search-matched-3",
-              "profile-manager-search-cleared-3"
+              "profile-manager-search-cleared-3",
+              "profile-navigation-loaded-1-http-200-url-https://example.com/",
+              "profile-navigation-loaded-2-http-200-url-https://example.com/",
+              "profile-navigation-loaded-3-http-200-url-https://example.com/"
             )) {
               if ($smokeTrace -notmatch [regex]::Escape($requiredMarker)) {
                 throw "CEF profile/session smoke test is missing marker: $requiredMarker"
@@ -265,6 +269,7 @@ jobs:
             Remove-Item Env:AI_BROWSER_CEF_SMOKE_DYNAMIC_TABS -ErrorAction SilentlyContinue
             Remove-Item Env:AI_BROWSER_CEF_SMOKE_PROFILE_MANAGER -ErrorAction SilentlyContinue
             Remove-Item Env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_NAVIGATION_TEST_URL -ErrorAction SilentlyContinue
             if ($process) {
               $process.Refresh()
               if (-not $process.HasExited) {
@@ -297,6 +302,7 @@ jobs:
           Remove-Item -LiteralPath $packageRoot,$archive -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Path $packageRoot -Force | Out-Null
           Copy-Item -Path (Join-Path $output "*") -Destination $packageRoot -Recurse -Force
+          Rename-Item -LiteralPath (Join-Path $packageRoot "cefsimple.exe") -NewName "AI-Browser.exe"
 
           foreach ($relative in @("data/session-data", "data/user-data", "data/downloads")) {
             New-Item -ItemType Directory -Path (Join-Path $packageRoot $relative) -Force | Out-Null
