@@ -115,7 +115,7 @@ jobs:
             "profile-manager-collapsed-by-default",
             "SetEnabledTextColors",
             "SetFontList",
-            "SetPlaceholderTextColor",
+            "SetInsets(CefInsets",
             "CefURIEncode",
             "RunProfileManagerSmokeTestIfReady",
             "profile-manager-search-matched-3",
