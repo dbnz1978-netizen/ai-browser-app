@@ -58,7 +58,7 @@ jobs:
               foreach ($requiredMarker in @(
                 "InstallCurrentUserTrust",
                 "[System.Security.Cryptography.X509Certificates.StoreLocation]::CurrentUser",
-                "$store.Add($publicTrustCertificate)"
+                '$store.Add($publicTrustCertificate)'
               )) {
                 if (-not $prepareSource.Contains($requiredMarker)) {
                   throw "CEF local preparation helper is missing required CurrentUser trust marker: $requiredMarker"
