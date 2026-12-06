@@ -135,18 +135,27 @@ jobs:
             throw "CEF runtime output directory is missing: $output"
           }
 
-          $required = @("cefsimple.exe", "chrome_elf.dll", "libcef.dll", "icudtl.dat", "resources.pak", "locales")
+          $required = @("cefsimple.exe", "chrome_elf.dll", "libcef.dll", "icudtl.dat", "resources.pak")
           foreach ($name in $required) {
             $file = Join-Path $output $name
-            if (-not (Test-Path -LiteralPath $file)) { throw "Required CEF runtime component is missing: $name" }
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Required CEF runtime component is missing: $name" }
             if ((Get-Item -LiteralPath $file).Length -le 0) { throw "CEF runtime component is empty: $name" }
             $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash
             Write-Host "[CEF-FILE] $name SHA-256=$hash"
           }
 
-          if (@(Get-ChildItem -LiteralPath (Join-Path $output "locales") -Filter "*.pak" -File).Count -eq 0) {
+          $locales = Join-Path $output "locales"
+          if (-not (Test-Path -LiteralPath $locales -PathType Container)) {
+            throw "CEF locales directory is missing."
+          }
+          $localeFiles = @(Get-ChildItem -LiteralPath $locales -Filter "*.pak" -File)
+          if ($localeFiles.Count -eq 0) {
             throw "CEF locale resources are missing."
           }
+          $sampleLocale = $localeFiles | Where-Object { $_.Name -in @("ru.pak", "en-US.pak") } | Select-Object -First 1
+          if (-not $sampleLocale) { $sampleLocale = $localeFiles[0] }
+          $localeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $sampleLocale.FullName).Hash
+          Write-Host "[CEF-FILE] locales/$($sampleLocale.Name) SHA-256=$localeHash"
 
       - name: Smoke-test launch, isolated profiles and cookies
         shell: pwsh
