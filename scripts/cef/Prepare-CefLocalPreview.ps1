@@ -22,15 +22,22 @@ foreach ($name in $requiredNames) {
 }
 
 $subjectCertificates = @(
-    Get-ChildItem -Path Cert:\CurrentUser\My |
-        Where-Object {
-            $_.Subject -eq $expectedSubject -and
-            $_.HasPrivateKey -and
-            $_.NotAfter -gt (Get-Date) -and
-            ($_.EnhancedKeyUsageList | Where-Object { $_.ObjectId.Value -eq $codeSigningOid })
-        } |
-        Sort-Object NotAfter -Descending
-)
+    foreach ($candidate in Get-ChildItem -Path Cert:\CurrentUser\My) {
+        if ($candidate.Subject -ne $expectedSubject -or
+            -not $candidate.HasPrivateKey -or
+            $candidate.NotAfter -le (Get-Date)) {
+            continue
+        }
+        $ekuExtension = $candidate.Extensions |
+            Where-Object { $_.Oid.Value -eq "2.5.29.37" } |
+            Select-Object -First 1
+        if (-not $ekuExtension) { continue }
+        $eku = [System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]::new($ekuExtension, $false)
+        if ($eku.EnhancedKeyUsages | Where-Object { $_.Value -eq $codeSigningOid }) {
+            $candidate
+        }
+    }
+) | Sort-Object NotAfter -Descending
 
 if ($subjectCertificates.Count -gt 0) {
     $certificate = $subjectCertificates[0]
@@ -90,16 +97,26 @@ foreach ($file in $binaryFiles) {
     $signature = Get-AuthenticodeSignature -LiteralPath $file.FullName
     $isRequiredPair = $requiredSignedNames -contains $file.Name.ToLowerInvariant()
 
-    if ($signature.Status -eq "NotSigned") {
-        Write-Host "[CEF-LOCAL-SIGN] Signing $($file.Name)"
+    if ($isRequiredPair) {
+        if ($signature.Status -notin @("NotSigned", "Valid")) {
+            throw "Недействительная или недоверенная подпись обязательного bootstrap-файла $($file.Name): $($signature.Status). Файл не изменён."
+        }
+        # The Windows bootstrap requires the bootstrap EXE, chrome_elf.dll
+        # and client DLL to use one signer. Apply our local development
+        # certificate to this exact trio for the personal preview package.
+        Write-Host "[CEF-LOCAL-SIGN] Applying the same local preview signer to required bootstrap file: $($file.Name)"
+        $signed = Set-AuthenticodeSignature -LiteralPath $file.FullName -Certificate $certificate -HashAlgorithm SHA256
+        if ($signed.Status -ne "Valid" -or -not $signed.SignerCertificate -or
+            $signed.SignerCertificate.Thumbprint -ne $certificate.Thumbprint) {
+            throw "Не удалось подписать $($file.FullName) единым локальным сертификатом: $($signed.Status) $($signed.StatusMessage)"
+        }
+    } elseif ($signature.Status -eq "NotSigned") {
+        Write-Host "[CEF-LOCAL-SIGN] Signing unsigned runtime file $($file.Name)"
         $signed = Set-AuthenticodeSignature -LiteralPath $file.FullName -Certificate $certificate -HashAlgorithm SHA256
         if ($signed.Status -ne "Valid") {
             throw "Не удалось подписать $($file.FullName): $($signed.Status) $($signed.StatusMessage)"
         }
     } elseif ($signature.Status -eq "Valid") {
-        if ($isRequiredPair -and $signature.SignerCertificate.Thumbprint -ne $certificate.Thumbprint) {
-            throw "Файл $($file.Name) уже имеет другую действительную подпись. Скрипт не будет её заменять, так как bootstrap, chrome_elf.dll и клиентская DLL должны иметь один сертификат."
-        }
         Write-Host "[CEF-LOCAL-SIGN] Preserving valid existing signature: $($file.Name)"
     } else {
         throw "Недействительная или недоверенная подпись $($file.Name): $($signature.Status). Файл не изменён."
