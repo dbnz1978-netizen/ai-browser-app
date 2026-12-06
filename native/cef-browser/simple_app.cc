@@ -3717,7 +3717,7 @@ class BrowserWindow final : public CefWindowDelegate,
         value.rfind(L"127.0.0.1", 0) == 0;
     if (!has_explicit_scheme && (has_whitespace || !looks_like_host)) {
       value = L"https://www.google.com/search?q=" +
-              CefURIEncode(value, false).ToWString();
+              CefURIEncode(CefString(value), false).ToWString();
       WriteSmokeTrace(profile_root_, "navigation-search-query-resolved");
     } else if (value.find(L"://") == std::wstring::npos &&
                value.rfind(L"about:", 0) != 0) {
