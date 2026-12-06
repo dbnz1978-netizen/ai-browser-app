@@ -75,6 +75,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Pinned CEF project checkout failed." }
           "CEF_PROJECT_COMMIT=$cefProjectCommit" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      - name: Configure production-mode CEF host
+        shell: pwsh
+        run: |
+          cmake -S third_party/cef-project -B cef-sandbox-build -G "Visual Studio 17 2022" -A x64 -DWITH_EXAMPLES=OFF -DUSE_SANDBOX=ON
+          if ($LASTEXITCODE -ne 0) { throw "Sandbox-enabled CEF CMake configuration failed." }
+          $cache = Get-Content -LiteralPath "cef-sandbox-build/CMakeCache.txt" -Raw
+          if ($cache -notmatch "USE_SANDBOX:BOOL=ON") {
+            throw "Refusing to package a build not configured with USE_SANDBOX=ON."
+          }
+
       - name: Install AI Browser CEF host sources
         shell: pwsh
         run: |
@@ -102,16 +112,6 @@ jobs:
               $entrypoint -notmatch "kAllowUnsigned = false" -or
               $entrypoint -notmatch "sandbox-info-received-from-bootstrap") {
             throw "The CEF host source is missing the strict library-loader and sandbox implementation."
-          }
-
-      - name: Configure production-mode CEF host
-        shell: pwsh
-        run: |
-          cmake -S third_party/cef-project -B cef-sandbox-build -G "Visual Studio 17 2022" -A x64 -DWITH_EXAMPLES=OFF -DUSE_SANDBOX=ON
-          if ($LASTEXITCODE -ne 0) { throw "Sandbox-enabled CEF CMake configuration failed." }
-          $cache = Get-Content -LiteralPath "cef-sandbox-build/CMakeCache.txt" -Raw
-          if ($cache -notmatch "USE_SANDBOX:BOOL=ON") {
-            throw "Refusing to package a build not configured with USE_SANDBOX=ON."
           }
 
       - name: Build CEF host
