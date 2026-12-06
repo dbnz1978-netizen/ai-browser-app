@@ -72,6 +72,7 @@ constexpr int kProfileButtonIdBase = 1000;
 constexpr int kDownloadManagerButtonId = 19;
 constexpr int kDownloadFolderButtonId = 20;
 constexpr int kDownloadManagerCloseButtonId = 21;
+constexpr int kClosePageButtonId = 22;
 constexpr int kDownloadActionButtonIdBase = 20000;
 constexpr int kDownloadInfoFieldIdBase = 40000;
 
@@ -153,6 +154,20 @@ class PopupWindowDelegate final : public CefWindowDelegate {
 };
 
 class BrowserWindow;
+
+class ProfileViewLifecycleReopenTask final : public CefTask {
+ public:
+  ProfileViewLifecycleReopenTask(BrowserWindow* owner, int profile_id)
+      : owner_(owner), profile_id_(profile_id) {}
+
+  void Execute() override;
+
+ private:
+  BrowserWindow* const owner_;
+  const int profile_id_;
+
+  IMPLEMENT_REFCOUNTING(ProfileViewLifecycleReopenTask);
+};
 
 class ProfileRequestContextHandler final : public CefRequestContextHandler {
  public:
@@ -488,6 +503,8 @@ class BrowserWindow final : public CefWindowDelegate,
     download_manager_button_ =
         CreateButton(L"Загрузки (0)", kDownloadManagerButtonId);
     download_manager_button_->SetMinimumSize(CefSize(112, 34));
+    close_page_button_ = CreateButton(L"Закрыть страницу", kClosePageButtonId);
+    close_page_button_->SetMinimumSize(CefSize(142, 34));
 
     navigation_bar_->AddChildView(back_button_);
     navigation_bar_->AddChildView(forward_button_);
@@ -495,6 +512,7 @@ class BrowserWindow final : public CefWindowDelegate,
     navigation_bar_->AddChildView(address_field_);
     navigation_bar_->AddChildView(go_button_);
     navigation_bar_->AddChildView(download_manager_button_);
+    navigation_bar_->AddChildView(close_page_button_);
 
     const auto navigation_layout = navigation_bar_->GetLayout()->AsBoxLayout();
     if (navigation_layout) {
@@ -924,6 +942,7 @@ class BrowserWindow final : public CefWindowDelegate,
     downloads_folder_button_ = nullptr;
     downloads_close_button_ = nullptr;
     download_manager_button_ = nullptr;
+    close_page_button_ = nullptr;
     downloads_.clear();
     profile_search_field_ = nullptr;
     profile_find_button_ = nullptr;
@@ -1082,6 +1101,9 @@ class BrowserWindow final : public CefWindowDelegate,
       case kDownloadManagerButtonId:
         ToggleDownloadManager();
         return;
+      case kClosePageButtonId:
+        CloseActiveProfileView();
+        return;
       case kDownloadFolderButtonId:
         OpenDownloadFolder();
         return;
@@ -1133,7 +1155,120 @@ class BrowserWindow final : public CefWindowDelegate,
       ++created_browser_count_;
       WriteSmokeTrace(profile_root_, "browser-created-" +
                       std::to_string(created_browser_count_));
+      VerifyReopenedProfileViewIfNeeded(browser);
       WriteSmokeReadyMarker();
+    }
+  }
+
+  bool DoClose(CefRefPtr<CefBrowser> browser) override {
+    CEF_REQUIRE_UI_THREAD();
+    const int index = FindTab(browser);
+    if (index < 0 || !content_panel_ || !tabs_[index].browser_view) {
+      // Popups are hosted in their own top-level windows and must retain the
+      // normal CEF close behavior.
+      return false;
+    }
+
+    Tab& tab = tabs_[index];
+    const int browser_id = browser->GetIdentifier();
+    const int profile_id = tab.id;
+    CefRefPtr<CefBrowserView> closing_view = tab.browser_view;
+
+    closing_browser_profiles_.push_back({browser_id, profile_id});
+    WriteSmokeTrace(profile_root_,
+                    "profile-view-do-close-" + std::to_string(profile_id));
+
+    // Remove only this BrowserView from the shared content panel. Keep the
+    // persistent RequestContext and profile directory untouched. The local
+    // reference is released when DoClose returns, allowing CEF 158 to finish
+    // destroying this BrowserView without closing the parent window.
+    content_panel_->RemoveChildView(closing_view);
+    tab.browser_view = nullptr;
+    tab.page_title.clear();
+    RefreshTabButtonLabel(tab);
+    browser_views_created_ = false;
+
+    if (active_tab_index_ == index) {
+      active_tab_index_ = -1;
+      for (size_t i = 0; i < tabs_.size(); ++i) {
+        if (static_cast<int>(i) != index && tabs_[i].browser_view &&
+            tabs_[i].filtered_visible) {
+          ActivateTab(static_cast<int>(i));
+          break;
+        }
+      }
+      if (active_tab_index_ < 0) {
+        if (address_field_) {
+          address_field_->SetText(L"");
+        }
+        UpdateNavigationButtons();
+        UpdateProfileEditorFromActiveTab();
+      }
+    }
+
+    content_panel_->Layout();
+    if (root_panel_) {
+      root_panel_->Layout();
+    }
+    return true;
+  }
+
+  void OnBeforeClose(CefRefPtr<CefBrowser> browser) override {
+    CEF_REQUIRE_UI_THREAD();
+    if (!browser) {
+      return;
+    }
+
+    const int browser_id = browser->GetIdentifier();
+    const auto closing = std::find_if(
+        closing_browser_profiles_.begin(), closing_browser_profiles_.end(),
+        [browser_id](const std::pair<int, int>& item) {
+          return item.first == browser_id;
+        });
+    if (closing == closing_browser_profiles_.end()) {
+      return;
+    }
+
+    const int profile_id = closing->second;
+    closing_browser_profiles_.erase(closing);
+    WriteSmokeTrace(profile_root_,
+                    "profile-view-before-close-" + std::to_string(profile_id));
+
+    if (!IsProfileViewLifecycleSmokeTestEnabled() ||
+        !profile_view_lifecycle_smoke_started_ ||
+        profile_id != profile_view_lifecycle_profile_id_) {
+      return;
+    }
+
+    bool another_profile_is_alive = false;
+    for (const auto& tab : tabs_) {
+      if (tab.id == profile_id || !tab.browser_view) {
+        continue;
+      }
+      const auto other_browser = tab.browser_view->GetBrowser();
+      if (other_browser && other_browser->IsValid()) {
+        another_profile_is_alive = true;
+        break;
+      }
+    }
+
+    if (!window_ || !another_profile_is_alive) {
+      profile_view_lifecycle_smoke_failed_ = true;
+      WriteSmokeTrace(profile_root_,
+                      "profile-view-close-parent-or-other-account-lost");
+      return;
+    }
+
+    profile_view_lifecycle_close_completed_ = true;
+    WriteSmokeTrace(profile_root_,
+                    "profile-view-other-account-still-open-" +
+                        std::to_string(profile_id));
+
+    if (!CefPostDelayedTask(
+            TID_UI,
+            new ProfileViewLifecycleReopenTask(this, profile_id), 100)) {
+      profile_view_lifecycle_smoke_failed_ = true;
+      WriteSmokeTrace(profile_root_, "profile-view-reopen-task-post-failed");
     }
   }
 
@@ -1534,6 +1669,36 @@ class BrowserWindow final : public CefWindowDelegate,
                         ? "profile-cookie-verified-" + std::to_string(profile_id)
                         : "profile-cookie-value-mismatch-" +
                               std::to_string(profile_id));
+    if (profile_view_lifecycle_cookie_visit_pending_ &&
+        profile_id == profile_view_lifecycle_profile_id_) {
+      profile_view_lifecycle_cookie_visit_pending_ = false;
+      bool other_profiles_are_alive = false;
+      for (const auto& other_tab : tabs_) {
+        if (other_tab.id == profile_id || !other_tab.browser_view) {
+          continue;
+        }
+        const auto other_browser = other_tab.browser_view->GetBrowser();
+        if (other_browser && other_browser->IsValid()) {
+          other_profiles_are_alive = true;
+          break;
+        }
+      }
+
+      if (found_expected_cookie && profile_view_lifecycle_reopen_context_verified_ &&
+          other_profiles_are_alive && profile_view_lifecycle_close_completed_) {
+        profile_view_lifecycle_smoke_completed_ = true;
+        WriteSmokeTrace(profile_root_,
+                        "profile-view-reopen-cookie-verified-" +
+                            std::to_string(profile_id));
+      } else {
+        profile_view_lifecycle_smoke_failed_ = true;
+        WriteSmokeTrace(profile_root_,
+                        "profile-view-reopen-cookie-verification-failed-" +
+                            std::to_string(profile_id));
+      }
+      WriteSmokeReadyMarker();
+    }
+
     if (!tabs_.empty() &&
         std::all_of(tabs_.begin(), tabs_.end(),
                     [](const Tab& item) { return item.cookie_visit_completed; })) {
@@ -1552,6 +1717,43 @@ class BrowserWindow final : public CefWindowDelegate,
       }
       CreateBrowserViewsWhenContextsReady();
     }
+  }
+
+  void ReopenProfileViewForLifecycleSmoke(int profile_id) {
+    CEF_REQUIRE_UI_THREAD();
+    if (profile_view_lifecycle_smoke_failed_ ||
+        !profile_view_lifecycle_close_completed_ ||
+        profile_view_lifecycle_reopen_requested_) {
+      return;
+    }
+
+    int index = -1;
+    for (size_t i = 0; i < tabs_.size(); ++i) {
+      if (tabs_[i].id == profile_id) {
+        index = static_cast<int>(i);
+        break;
+      }
+    }
+    if (index < 0) {
+      profile_view_lifecycle_smoke_failed_ = true;
+      WriteSmokeTrace(profile_root_, "profile-view-reopen-profile-missing");
+      return;
+    }
+
+    Tab& tab = tabs_[index];
+    if (tab.browser_view || !tab.request_context ||
+        !tab.request_context_ready || !profile_view_lifecycle_original_context_ ||
+        !tab.request_context->IsSame(profile_view_lifecycle_original_context_)) {
+      profile_view_lifecycle_smoke_failed_ = true;
+      WriteSmokeTrace(profile_root_, "profile-view-reopen-context-not-preserved");
+      return;
+    }
+
+    profile_view_lifecycle_reopen_requested_ = true;
+    tab.activate_when_ready = true;
+    WriteSmokeTrace(profile_root_,
+                    "profile-view-reopen-requested-" + std::to_string(profile_id));
+    CreateBrowserViewsWhenContextsReady();
   }
 
   void OnProfileRequestContextInitialized(
@@ -2628,6 +2830,14 @@ class BrowserWindow final : public CefWindowDelegate,
     return "ai-browser-account-" + std::to_string(profile_id);
   }
 
+  bool IsProfileViewLifecycleSmokeTestEnabled() const {
+    wchar_t lifecycle_flag[8] = {};
+    const DWORD length = GetEnvironmentVariableW(
+        L"AI_BROWSER_CEF_SMOKE_VIEW_LIFECYCLE", lifecycle_flag,
+        static_cast<DWORD>(sizeof(lifecycle_flag) / sizeof(lifecycle_flag[0])));
+    return length == 1 && lifecycle_flag[0] == L'1';
+  }
+
   bool IsSmokeTestEnabled() const {
     wchar_t smoke_flag[8] = {};
     const DWORD length = GetEnvironmentVariableW(
@@ -3310,9 +3520,82 @@ class BrowserWindow final : public CefWindowDelegate,
     }
 
     RunProfileManagerSmokeTestIfReady();
+    RunProfileViewLifecycleSmokeTestIfReady();
     WriteSmokeReadyMarker();
   }
 
+
+  void RunProfileViewLifecycleSmokeTestIfReady() {
+    CEF_REQUIRE_UI_THREAD();
+    if (!IsProfileViewLifecycleSmokeTestEnabled() ||
+        profile_view_lifecycle_smoke_started_ ||
+        profile_view_lifecycle_smoke_failed_ || !browser_views_created_ ||
+        tabs_.size() < 2) {
+      return;
+    }
+    if (IsProfileManagerSmokeTestEnabled() &&
+        !profile_manager_smoke_completed_) {
+      return;
+    }
+
+    Tab& tab = tabs_.front();
+    const auto browser = tab.browser_view ? tab.browser_view->GetBrowser() : nullptr;
+    if (!browser || !browser->GetHost() || !tab.request_context ||
+        !tab.cookie_manager) {
+      profile_view_lifecycle_smoke_failed_ = true;
+      WriteSmokeTrace(profile_root_, "profile-view-lifecycle-prerequisites-missing");
+      return;
+    }
+
+    profile_view_lifecycle_smoke_started_ = true;
+    profile_view_lifecycle_profile_id_ = tab.id;
+    profile_view_lifecycle_original_context_ = tab.request_context;
+    WriteSmokeTrace(profile_root_,
+                    "profile-view-close-requested-" + std::to_string(tab.id));
+    browser->GetHost()->CloseBrowser(false);
+  }
+
+  void VerifyReopenedProfileViewIfNeeded(CefRefPtr<CefBrowser> browser) {
+    CEF_REQUIRE_UI_THREAD();
+    if (!IsProfileViewLifecycleSmokeTestEnabled() ||
+        !profile_view_lifecycle_reopen_requested_ ||
+        profile_view_lifecycle_reopen_context_verified_ || !browser) {
+      return;
+    }
+
+    const int index = FindTab(browser);
+    if (index < 0 ||
+        tabs_[index].id != profile_view_lifecycle_profile_id_) {
+      return;
+    }
+
+    const auto host = browser->GetHost();
+    const auto actual_context = host ? host->GetRequestContext() : nullptr;
+    if (!actual_context || !tabs_[index].request_context ||
+        !profile_view_lifecycle_original_context_ ||
+        !actual_context->IsSame(tabs_[index].request_context) ||
+        !actual_context->IsSame(profile_view_lifecycle_original_context_)) {
+      profile_view_lifecycle_smoke_failed_ = true;
+      WriteSmokeTrace(profile_root_, "profile-view-reopen-context-identity-failed");
+      return;
+    }
+
+    profile_view_lifecycle_reopen_context_verified_ = true;
+    WriteSmokeTrace(profile_root_,
+                    "profile-view-reopen-context-verified-" +
+                        std::to_string(profile_view_lifecycle_profile_id_));
+    const bool accepted = tabs_[index].cookie_manager->VisitUrlCookies(
+        L"https://example.com/", true,
+        new ProfileCookieVisitor(this, tabs_[index].id,
+                                 "ai_browser_session_probe",
+                                 ExpectedCookieValue(tabs_[index].id)));
+    if (!accepted) {
+      profile_view_lifecycle_smoke_failed_ = true;
+      WriteSmokeTrace(profile_root_, "profile-view-reopen-cookie-visit-rejected");
+      return;
+    }
+    profile_view_lifecycle_cookie_visit_pending_ = true;
+  }
 
   void WriteSmokeReadyMarker() {
     if (smoke_marker_written_) {
@@ -3332,6 +3615,9 @@ class BrowserWindow final : public CefWindowDelegate,
     if (!profile_contexts_isolated_ || tabs_.size() != expected_tab_count ||
         created_browser_count_ < tabs_.size() || !browser_views_created_ ||
         !cookie_flow_complete_ || cookie_test_failed_ ||
+        (IsProfileViewLifecycleSmokeTestEnabled() &&
+         (!profile_view_lifecycle_smoke_completed_ ||
+          profile_view_lifecycle_smoke_failed_)) ||
         profile_metadata_save_failed_ ||
         (IsProfileManagerSmokeTestEnabled() &&
          (!profile_manager_smoke_completed_ || profile_manager_smoke_failed_)) ||
@@ -3491,7 +3777,12 @@ class BrowserWindow final : public CefWindowDelegate,
       return;
     }
 
-    if (!tabs_[index].browser_view || !tabs_[index].filtered_visible) {
+    if (!tabs_[index].filtered_visible) {
+      return;
+    }
+    if (!tabs_[index].browser_view) {
+      tabs_[index].activate_when_ready = true;
+      CreateBrowserViewsWhenContextsReady();
       return;
     }
 
@@ -3559,6 +3850,19 @@ class BrowserWindow final : public CefWindowDelegate,
     }
   }
 
+  void CloseActiveProfileView() {
+    CEF_REQUIRE_UI_THREAD();
+    const auto browser = ActiveBrowser();
+    if (!browser || !browser->GetHost() || active_tab_index_ < 0 ||
+        active_tab_index_ >= static_cast<int>(tabs_.size())) {
+      return;
+    }
+    WriteSmokeTrace(profile_root_,
+                    "profile-view-user-close-requested-" +
+                        std::to_string(tabs_[active_tab_index_].id));
+    browser->GetHost()->CloseBrowser(false);
+  }
+
   void ReloadActiveTab() {
     CEF_REQUIRE_UI_THREAD();
     const auto browser = ActiveBrowser();
@@ -3586,6 +3890,9 @@ class BrowserWindow final : public CefWindowDelegate,
     }
     if (reload_button_) {
       reload_button_->SetEnabled(browser != nullptr);
+    }
+    if (close_page_button_) {
+      close_page_button_->SetEnabled(browser != nullptr);
     }
   }
 
@@ -3625,9 +3932,19 @@ class BrowserWindow final : public CefWindowDelegate,
   bool popup_test_failed_ = false;
   bool popup_sequence_started_ = false;
   bool popup_sequence_completed_ = false;
+  bool profile_view_lifecycle_smoke_started_ = false;
+  bool profile_view_lifecycle_close_completed_ = false;
+  bool profile_view_lifecycle_reopen_requested_ = false;
+  bool profile_view_lifecycle_reopen_context_verified_ = false;
+  bool profile_view_lifecycle_cookie_visit_pending_ = false;
+  bool profile_view_lifecycle_smoke_completed_ = false;
+  bool profile_view_lifecycle_smoke_failed_ = false;
+  int profile_view_lifecycle_profile_id_ = 0;
+  CefRefPtr<CefRequestContext> profile_view_lifecycle_original_context_;
   size_t popup_sequence_index_ = 0;
   int popup_waiting_profile_id_ = 0;
   std::vector<std::pair<int, int>> popup_browser_profiles_;
+  std::vector<std::pair<int, int>> closing_browser_profiles_;
   int profile_editor_color_index_ = 0;
   int next_profile_id_ = 3;
   int next_download_control_id_ = kDownloadActionButtonIdBase;
@@ -3650,6 +3967,7 @@ class BrowserWindow final : public CefWindowDelegate,
   CefRefPtr<CefLabelButton> downloads_folder_button_;
   CefRefPtr<CefLabelButton> downloads_close_button_;
   CefRefPtr<CefLabelButton> download_manager_button_;
+  CefRefPtr<CefLabelButton> close_page_button_;
   CefRefPtr<CefLabelButton> back_button_;
   CefRefPtr<CefLabelButton> forward_button_;
   CefRefPtr<CefLabelButton> reload_button_;
@@ -3667,6 +3985,11 @@ class BrowserWindow final : public CefWindowDelegate,
 
   IMPLEMENT_REFCOUNTING(BrowserWindow);
 };
+
+void ProfileViewLifecycleReopenTask::Execute() {
+  CEF_REQUIRE_UI_THREAD();
+  owner_->ReopenProfileViewForLifecycleSmoke(profile_id_);
+}
 
 void ProfileRequestContextHandler::OnRequestContextInitialized(
     CefRefPtr<CefRequestContext> request_context) {
