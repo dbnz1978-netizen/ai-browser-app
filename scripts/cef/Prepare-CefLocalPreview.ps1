@@ -1,0 +1,144 @@
+[CmdletBinding()]
+param(
+    [string]$PackagePath = $PSScriptRoot,
+    [switch]$InstallCurrentUserTrust
+)
+
+$ErrorActionPreference = "Stop"
+$expectedSubject = "CN=AI Browser Local CEF Preview"
+$codeSigningOid = "1.3.6.1.5.5.7.3.3"
+
+if (-not $InstallCurrentUserTrust) {
+    throw "Ничего не изменено. Для локального теста явно запустите: .\Prepare-CefLocalPreview.ps1 -InstallCurrentUserTrust. Будет изменено только хранилище сертификатов текущего пользователя Windows."
+}
+
+$resolvedPackagePath = (Resolve-Path -LiteralPath $PackagePath).Path
+$requiredNames = @("cefsimple.exe", "cefsimple.dll", "chrome_elf.dll", "libcef.dll", "icudtl.dat", "resources.pak", "locales")
+foreach ($name in $requiredNames) {
+    $candidate = Join-Path $resolvedPackagePath $name
+    if (-not (Test-Path -LiteralPath $candidate)) {
+        throw "В каталоге сборки отсутствует обязательный файл: $name"
+    }
+}
+
+$subjectCertificates = @(
+    Get-ChildItem -Path Cert:\CurrentUser\My |
+        Where-Object {
+            $_.Subject -eq $expectedSubject -and
+            $_.HasPrivateKey -and
+            $_.NotAfter -gt (Get-Date) -and
+            ($_.EnhancedKeyUsageList | Where-Object { $_.ObjectId.Value -eq $codeSigningOid })
+        } |
+        Sort-Object NotAfter -Descending
+)
+
+if ($subjectCertificates.Count -gt 0) {
+    $certificate = $subjectCertificates[0]
+    Write-Host "[CEF-LOCAL-SIGN] Reusing current-user development certificate: $($certificate.Thumbprint)"
+} else {
+    Write-Host "[CEF-LOCAL-SIGN] Creating a local-only RSA code-signing certificate."
+    $certificate = New-SelfSignedCertificate -Subject $expectedSubject -Type CodeSigningCert -CertStoreLocation "Cert:\CurrentUser\My" -KeyAlgorithm RSA -KeyLength 3072 -HashAlgorithm SHA256 -KeyExportPolicy NonExportable -NotAfter (Get-Date).AddYears(2)
+    if (-not $certificate -or -not $certificate.HasPrivateKey) {
+        throw "Не удалось создать локальный сертификат подписи."
+    }
+}
+
+$certificateFile = Join-Path $resolvedPackagePath "AI-Browser-Local-Preview.cer"
+Export-Certificate -Cert $certificate -FilePath $certificateFile -Force | Out-Null
+if (-not (Test-Path -LiteralPath $certificateFile -PathType Leaf)) {
+    throw "Не удалось экспортировать открытый сертификат."
+}
+
+$certUtil = Join-Path $env:WINDIR "System32\certutil.exe"
+if (-not (Test-Path -LiteralPath $certUtil -PathType Leaf)) {
+    throw "Не найден certutil.exe."
+}
+
+foreach ($storeName in @("Root", "TrustedPublisher")) {
+    $storePath = "Cert:\CurrentUser\$storeName"
+    $alreadyTrusted = Get-ChildItem -Path $storePath |
+        Where-Object { $_.Thumbprint -eq $certificate.Thumbprint } |
+        Select-Object -First 1
+
+    if (-not $alreadyTrusted) {
+        Write-Host "[CEF-LOCAL-SIGN] Adding certificate to CurrentUser\$storeName (not LocalMachine)."
+        & $certUtil -user -addstore -f $storeName $certificateFile
+        if ($LASTEXITCODE -ne 0) {
+            throw "Не удалось добавить сертификат в хранилище CurrentUser\$storeName (код $LASTEXITCODE)."
+        }
+    }
+
+    $verifiedTrust = Get-ChildItem -Path $storePath |
+        Where-Object { $_.Thumbprint -eq $certificate.Thumbprint } |
+        Select-Object -First 1
+    if (-not $verifiedTrust) {
+        throw "Сертификат не найден после добавления в CurrentUser\$storeName."
+    }
+}
+
+$requiredSignedNames = @("cefsimple.exe", "chrome_elf.dll", "cefsimple.dll")
+$binaryFiles = @(
+    Get-ChildItem -LiteralPath $resolvedPackagePath -File -Recurse |
+        Where-Object { $_.Extension -in @(".exe", ".dll") } |
+        Sort-Object FullName
+)
+if ($binaryFiles.Count -eq 0) {
+    throw "В пакете не найдено исполняемых файлов EXE/DLL."
+}
+
+foreach ($file in $binaryFiles) {
+    $signature = Get-AuthenticodeSignature -LiteralPath $file.FullName
+    $isRequiredPair = $requiredSignedNames -contains $file.Name.ToLowerInvariant()
+
+    if ($signature.Status -eq "NotSigned") {
+        Write-Host "[CEF-LOCAL-SIGN] Signing $($file.Name)"
+        $signed = Set-AuthenticodeSignature -LiteralPath $file.FullName -Certificate $certificate -HashAlgorithm SHA256
+        if ($signed.Status -ne "Valid") {
+            throw "Не удалось подписать $($file.FullName): $($signed.Status) $($signed.StatusMessage)"
+        }
+    } elseif ($signature.Status -eq "Valid") {
+        if ($isRequiredPair -and $signature.SignerCertificate.Thumbprint -ne $certificate.Thumbprint) {
+            throw "Файл $($file.Name) уже имеет другую действительную подпись. Скрипт не будет её заменять, так как bootstrap, chrome_elf.dll и клиентская DLL должны иметь один сертификат."
+        }
+        Write-Host "[CEF-LOCAL-SIGN] Preserving valid existing signature: $($file.Name)"
+    } else {
+        throw "Недействительная или недоверенная подпись $($file.Name): $($signature.Status). Файл не изменён."
+    }
+}
+
+foreach ($name in $requiredSignedNames) {
+    $filePath = Join-Path $resolvedPackagePath $name
+    $signature = Get-AuthenticodeSignature -LiteralPath $filePath
+    if ($signature.Status -ne "Valid" -or
+        -not $signature.SignerCertificate -or
+        $signature.SignerCertificate.Thumbprint -ne $certificate.Thumbprint) {
+        throw "Bootstrap, chrome_elf.dll и клиентская DLL должны быть подписаны одним локальным сертификатом. Проверка не пройдена: $name"
+    }
+}
+
+foreach ($file in $binaryFiles) {
+    $signature = Get-AuthenticodeSignature -LiteralPath $file.FullName
+    if ($signature.Status -ne "Valid") {
+        throw "Проверка Authenticode не пройдена для $($file.Name): $($signature.Status)"
+    }
+}
+
+$signtool = Get-Command signtool.exe -ErrorAction SilentlyContinue
+if ($signtool) {
+    foreach ($file in $binaryFiles) {
+        & $signtool.Source verify /pa /all /v $file.FullName
+        if ($LASTEXITCODE -ne 0) {
+            throw "SignTool не подтвердил подпись: $($file.FullName)"
+        }
+    }
+} else {
+    Write-Warning "SignTool не найден. Проверка выполнена через Get-AuthenticodeSignature; для локальной проверки это допустимо."
+}
+
+Write-Host ""
+Write-Host "[CEF-LOCAL-SIGN] ГОТОВО"
+Write-Host "Отпечаток: $($certificate.Thumbprint)"
+Write-Host "Открытый сертификат: $certificateFile"
+Write-Host "Доверие добавлено только в CurrentUser\Root и CurrentUser\TrustedPublisher."
+Write-Host "Закрытый ключ не экспортировался и не помещался в пакет."
+Write-Warning "Это локальная подпись для личного тестирования. Она не является публично доверенной подписью издателя и не устраняет предупреждения SmartScreen для других пользователей."
