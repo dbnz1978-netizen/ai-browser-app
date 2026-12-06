@@ -123,6 +123,7 @@ jobs:
 
       - name: Stage and validate portable package
         shell: pwsh
+        timeout-minutes: 25
         run: |
           $roots = @(Get-ChildItem "third_party/cef-project/third_party/cef" -Directory -Filter "cef_binary_*_windows64")
           if ($roots.Count -ne 1) { throw "Expected one extracted CEF distribution." }
@@ -172,7 +173,18 @@ jobs:
           # The ZIP itself remains unsigned; the test certificate and signed
           # validation copy are removed before the artifact is uploaded.
           $validationRoot = Join-Path $env:RUNNER_TEMP "AI-Browser-CEF-Local-Preview-Signature-Test"
-          $validationThumbprint = $null
+          $certificateSubject = "CN=AI Browser Local CEF Preview"
+          $certificateStores = @(
+            "Cert:\CurrentUser\My",
+            "Cert:\CurrentUser\Root",
+            "Cert:\CurrentUser\TrustedPublisher"
+          )
+          $certificateStoreBaseline = @{}
+          foreach ($storePath in $certificateStores) {
+            $certificateStoreBaseline[$storePath] = @(
+              Get-ChildItem -Path $storePath | Select-Object -ExpandProperty Thumbprint
+            )
+          }
           try {
             Remove-Item -LiteralPath $validationRoot -Recurse -Force -ErrorAction SilentlyContinue
             New-Item -ItemType Directory -Path $validationRoot -Force | Out-Null
@@ -225,17 +237,36 @@ jobs:
             Write-Host "[CEF-PACKAGE] Local preview helper verified $($validationPeFiles.Count) EXE/DLL signatures with one bootstrap signer."
           }
           finally {
-            if ($validationThumbprint) {
-              $certUtil = Join-Path $env:WINDIR "System32\certutil.exe"
-              foreach ($storeName in @("Root", "TrustedPublisher")) {
-                & $certUtil -user -delstore $storeName $validationThumbprint | Out-Host
-                if ($LASTEXITCODE -ne 0) {
-                  Write-Warning "Could not remove temporary preview certificate from CurrentUser\$storeName."
+            # Remove only matching certificates that were not present in the
+            # current-user stores before this test began. This also cleans up
+            # when the signing helper fails halfway through.
+            foreach ($storePath in $certificateStores) {
+              try {
+                $knownThumbprints = @($certificateStoreBaseline[$storePath])
+                $temporaryCertificates = @(
+                  Get-ChildItem -Path $storePath |
+                    Where-Object {
+                      $_.Subject -eq $certificateSubject -and
+                      $_.Thumbprint -notin $knownThumbprints
+                    }
+                )
+                foreach ($temporaryCertificate in $temporaryCertificates) {
+                  Remove-Item -LiteralPath $temporaryCertificate.PSPath -Force -ErrorAction Stop
+                  Write-Host "[CEF-PACKAGE] Removed temporary certificate from $storePath."
                 }
+                $remainingTemporaryCertificates = @(
+                  Get-ChildItem -Path $storePath |
+                    Where-Object {
+                      $_.Subject -eq $certificateSubject -and
+                      $_.Thumbprint -notin $knownThumbprints
+                    }
+                )
+                if ($remainingTemporaryCertificates.Count -gt 0) {
+                  throw "Temporary certificate cleanup verification failed for $storePath."
+                }
+              } catch {
+                Write-Warning "Could not fully clean temporary certificate entries from $storePath: $($_.Exception.Message)"
               }
-              Get-ChildItem -Path "Cert:\CurrentUser\My" |
-                Where-Object { $_.Thumbprint -eq $validationThumbprint } |
-                Remove-Item -Force -ErrorAction SilentlyContinue
             }
             Remove-Item -LiteralPath $validationRoot -Recurse -Force -ErrorAction SilentlyContinue
           }
