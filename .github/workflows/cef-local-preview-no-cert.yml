@@ -159,7 +159,7 @@ jobs:
 
       - name: Smoke-test launch, isolated profiles and cookies
         shell: pwsh
-        timeout-minutes: 5
+        timeout-minutes: 8
         run: |
           $roots = @(Get-ChildItem "cef-no-cert-build/third_party/cef" -Directory -Filter "cef_binary_*_windows64")
           if ($roots.Count -ne 1) { throw "Expected one extracted CEF distribution." }
@@ -258,9 +258,54 @@ jobs:
               }
             }
 
-            if (-not $process.WaitForExit(30000)) { throw "CEF did not close normally after the smoke test." }
-            if ($process.ExitCode -ne 0) { throw "CEF exited with code $($process.ExitCode)." }
-            Write-Host "[CEF-TEST] CEF started without certificates, created three isolated profiles, saved cookies and metadata, and shut down normally."
+            if (-not $process.WaitForExit(30000)) { throw "CEF did not close normally after the first smoke test." }
+            if ($process.ExitCode -ne 0) { throw "CEF exited with code $($process.ExitCode) after the first smoke test." }
+            Write-Host "[CEF-TEST] First launch passed: three isolated profiles, HTTPS navigation, cookies written, metadata saved."
+
+            # Restart the exact same executable with the exact same profile directory.
+            # This proves that cookies and account metadata survive a real process restart.
+            Remove-Item -LiteralPath $marker,$trace -Force -ErrorAction SilentlyContinue
+            $env:AI_BROWSER_CEF_COOKIE_TEST_MODE = "verify"
+            $process = Start-Process -FilePath $exe -WorkingDirectory $output -PassThru
+            $verifyReady = $false
+            for ($attempt = 0; $attempt -lt 60; $attempt++) {
+              Start-Sleep -Seconds 1
+              if (Test-Path -LiteralPath $marker -PathType Leaf) { $verifyReady = $true; break }
+              $process.Refresh()
+              if ($process.HasExited) { throw "CEF exited before cookie persistence verification (code $($process.ExitCode))." }
+            }
+
+            if (-not $verifyReady) {
+              foreach ($file in @($startupTrace,$trace,$log)) {
+                if (Test-Path -LiteralPath $file -PathType Leaf) {
+                  Write-Host "[CEF-DIAG] Restart verification contents of $file"
+                  Get-Content -LiteralPath $file -Tail 100 | Write-Host
+                }
+              }
+              throw "CEF did not finish restart/cookie verification within 60 seconds."
+            }
+
+            $verifyTrace = Get-Content -LiteralPath $trace -Raw
+            foreach ($requiredMarker in @(
+              "cookie-persistence-verified-3-profiles",
+              "profile-cookie-verified-1",
+              "profile-cookie-verified-2",
+              "profile-cookie-verified-3",
+              "profile-manager-restored-3",
+              "profile-manager-search-matched-3",
+              "profile-manager-search-cleared-3",
+              "profile-navigation-loaded-1-http-200-url-https://example.com/",
+              "profile-navigation-loaded-2-http-200-url-https://example.com/",
+              "profile-navigation-loaded-3-http-200-url-https://example.com/"
+            )) {
+              if ($verifyTrace -notmatch [regex]::Escape($requiredMarker)) {
+                throw "CEF restart verification is missing marker: $requiredMarker"
+              }
+            }
+
+            if (-not $process.WaitForExit(30000)) { throw "CEF did not close normally after restart verification." }
+            if ($process.ExitCode -ne 0) { throw "CEF exited with code $($process.ExitCode) after restart verification." }
+            Write-Host "[CEF-TEST] Restart passed: all three cookies and profile metadata were restored; HTTPS navigation succeeded again."
           }
           finally {
             Remove-Item Env:AI_BROWSER_CEF_SMOKE_TEST -ErrorAction SilentlyContinue
