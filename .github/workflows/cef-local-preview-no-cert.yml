@@ -5,6 +5,7 @@ on:
     branches:
       - work/cef-no-cert-preview
       - work/cef-addressbar-focus-fix
+      - work/cef-browser-ui-shell
       - prototype/cef-chrome-window-alloy-tabs
     paths:
       - ".github/workflows/cef-local-preview-no-cert.yml"
@@ -109,6 +110,13 @@ jobs:
           foreach ($requiredMarker in @(
             "profile-request-contexts-isolated",
             "address_field_->SetFocusable(true)",
+            "kProfileManagerToggleButtonId",
+            "ToggleProfileManager",
+            "profile-manager-collapsed-by-default",
+            "SetEnabledTextColors",
+            "SetFontList",
+            "SetInsets(CefInsets",
+            "CefURIEncode",
             "RunProfileManagerSmokeTestIfReady",
             "profile-manager-search-matched-3",
             "profile-manager-backup-recovery-verified",
@@ -233,6 +241,7 @@ jobs:
               "profile-manager-fields-written-3",
               "profile-manager-search-matched-3",
               "profile-manager-search-cleared-3",
+              "profile-manager-expanded-for-smoke",
               "address-field-focusable-enabled",
               "address-bar-enter-dispatched-1",
               "address-bar-enter-dispatched-2",
@@ -301,6 +310,7 @@ jobs:
               "profile-manager-restored-3",
               "profile-manager-search-matched-3",
               "profile-manager-search-cleared-3",
+              "profile-manager-expanded-for-smoke",
               "address-field-focusable-enabled",
               "address-bar-enter-dispatched-1",
               "address-bar-enter-dispatched-2",
