@@ -1290,11 +1290,15 @@ class BrowserWindow final : public CefWindowDelegate,
     }
 
     const std::string loaded_url = frame->GetURL().ToString();
+    const bool navigation_succeeded =
+        loaded_url == GetNavigationTestUrl() && httpStatusCode == 200;
+    tabs_[index].navigation_test_completed = navigation_succeeded;
     WriteSmokeTrace(
         profile_root_,
         "profile-navigation-loaded-" + std::to_string(tabs_[index].id) +
             "-http-" + std::to_string(httpStatusCode) + "-url-" +
             loaded_url);
+    WriteSmokeReadyMarker();
   }
   bool OnConsoleMessage(CefRefPtr<CefBrowser> browser,
                         cef_log_severity_t level,
@@ -1635,6 +1639,7 @@ class BrowserWindow final : public CefWindowDelegate,
     bool storage_test_completed = false;
     bool storage_test_succeeded = false;
     bool popup_parent_loaded = false;
+    bool navigation_test_completed = false;
     CefRefPtr<CefRequestContext> request_context;
     CefRefPtr<ProfileRequestContextHandler> request_context_handler;
     CefRefPtr<CefCookieManager> cookie_manager;
@@ -3333,6 +3338,11 @@ class BrowserWindow final : public CefWindowDelegate,
         created_browser_count_ < tabs_.size() || !browser_views_created_ ||
         !cookie_flow_complete_ || cookie_test_failed_ ||
         profile_metadata_save_failed_ ||
+        (!GetNavigationTestUrl().empty() &&
+         std::any_of(tabs_.begin(), tabs_.end(),
+                     [](const Tab& tab) {
+                       return !tab.navigation_test_completed;
+                     })) ||
         (IsProfileManagerSmokeTestEnabled() &&
          (!profile_manager_smoke_completed_ || profile_manager_smoke_failed_)) ||
         (IsStorageTestEnabled() &&
