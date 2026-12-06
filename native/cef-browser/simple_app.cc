@@ -72,7 +72,6 @@ constexpr int kProfileButtonIdBase = 1000;
 constexpr int kDownloadManagerButtonId = 19;
 constexpr int kDownloadFolderButtonId = 20;
 constexpr int kDownloadManagerCloseButtonId = 21;
-constexpr int kClosePageButtonId = 22;
 constexpr int kDownloadActionButtonIdBase = 20000;
 constexpr int kDownloadInfoFieldIdBase = 40000;
 
@@ -503,8 +502,6 @@ class BrowserWindow final : public CefWindowDelegate,
     download_manager_button_ =
         CreateButton(L"Загрузки (0)", kDownloadManagerButtonId);
     download_manager_button_->SetMinimumSize(CefSize(112, 34));
-    close_page_button_ = CreateButton(L"Закрыть страницу", kClosePageButtonId);
-    close_page_button_->SetMinimumSize(CefSize(142, 34));
 
     navigation_bar_->AddChildView(back_button_);
     navigation_bar_->AddChildView(forward_button_);
@@ -512,7 +509,6 @@ class BrowserWindow final : public CefWindowDelegate,
     navigation_bar_->AddChildView(address_field_);
     navigation_bar_->AddChildView(go_button_);
     navigation_bar_->AddChildView(download_manager_button_);
-    navigation_bar_->AddChildView(close_page_button_);
 
     const auto navigation_layout = navigation_bar_->GetLayout()->AsBoxLayout();
     if (navigation_layout) {
@@ -942,7 +938,6 @@ class BrowserWindow final : public CefWindowDelegate,
     downloads_folder_button_ = nullptr;
     downloads_close_button_ = nullptr;
     download_manager_button_ = nullptr;
-    close_page_button_ = nullptr;
     downloads_.clear();
     profile_search_field_ = nullptr;
     profile_find_button_ = nullptr;
@@ -1101,9 +1096,6 @@ class BrowserWindow final : public CefWindowDelegate,
       case kDownloadManagerButtonId:
         ToggleDownloadManager();
         return;
-      case kClosePageButtonId:
-        CloseActiveProfileView();
-        return;
       case kDownloadFolderButtonId:
         OpenDownloadFolder();
         return;
@@ -1164,9 +1156,14 @@ class BrowserWindow final : public CefWindowDelegate,
   bool DoClose(CefRefPtr<CefBrowser> browser) override {
     CEF_REQUIRE_UI_THREAD();
     const int index = FindTab(browser);
-    if (index < 0 || !content_panel_ || !tabs_[index].browser_view) {
-      // Popups are hosted in their own top-level windows and must retain the
-      // normal CEF close behavior.
+    if (index < 0 || !content_panel_ || !tabs_[index].browser_view ||
+        !IsProfileViewLifecycleSmokeTestEnabled() ||
+        !profile_view_lifecycle_smoke_started_ ||
+        profile_view_lifecycle_smoke_completed_ ||
+        tabs_[index].id != profile_view_lifecycle_profile_id_) {
+      // Outside the isolated lifecycle smoke test, retain the normal CEF
+      // parent-window close behavior. This keeps the prototype's normal
+      // application shutdown path independent from the experiment.
       return false;
     }
 
@@ -3852,20 +3849,7 @@ class BrowserWindow final : public CefWindowDelegate,
     }
   }
 
-  void CloseActiveProfileView() {
-    CEF_REQUIRE_UI_THREAD();
-    const auto browser = ActiveBrowser();
-    if (!browser || !browser->GetHost() || active_tab_index_ < 0 ||
-        active_tab_index_ >= static_cast<int>(tabs_.size())) {
-      return;
-    }
-    WriteSmokeTrace(profile_root_,
-                    "profile-view-user-close-requested-" +
-                        std::to_string(tabs_[active_tab_index_].id));
-    browser->GetHost()->CloseBrowser(false);
-  }
-
-  void ReloadActiveTab() {
+remove close method  void ReloadActiveTab() {
     CEF_REQUIRE_UI_THREAD();
     const auto browser = ActiveBrowser();
     if (browser) {
@@ -3893,10 +3877,7 @@ class BrowserWindow final : public CefWindowDelegate,
     if (reload_button_) {
       reload_button_->SetEnabled(browser != nullptr);
     }
-    if (close_page_button_) {
-      close_page_button_->SetEnabled(browser != nullptr);
-    }
-  }
+remove button enabled  }
 
   const std::wstring profile_root_;
   int active_tab_index_ = 0;
@@ -3969,7 +3950,6 @@ class BrowserWindow final : public CefWindowDelegate,
   CefRefPtr<CefLabelButton> downloads_folder_button_;
   CefRefPtr<CefLabelButton> downloads_close_button_;
   CefRefPtr<CefLabelButton> download_manager_button_;
-  CefRefPtr<CefLabelButton> close_page_button_;
   CefRefPtr<CefLabelButton> back_button_;
   CefRefPtr<CefLabelButton> forward_button_;
   CefRefPtr<CefLabelButton> reload_button_;
