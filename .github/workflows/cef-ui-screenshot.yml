@@ -1,0 +1,216 @@
+name: Capture AI Browser CEF UI screenshot
+
+on:
+  push:
+    branches:
+      - work/cef-ui-screenshot
+    paths:
+      - ".github/workflows/cef-ui-screenshot.yml"
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: cef-ui-screenshot-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  screenshot:
+    name: Launch Preview 16 and capture its window
+    runs-on: windows-2022
+    timeout-minutes: 10
+
+    steps:
+      - name: Download the exact Preview 16 package
+        uses: actions/download-artifact@v4
+        with:
+          name: AI-Browser-CEF-NoCert-Preview-16
+          repository: dbnz1978-netizen/ai-browser-app
+          run-id: 47652427309
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ${{ runner.temp }}/source-artifact
+
+      - name: Extract and validate the portable application
+        shell: pwsh
+        run: |
+          $artifactDir = Join-Path $env:RUNNER_TEMP "source-artifact"
+          $archive = Join-Path $artifactDir "AI-Browser-CEF-NoCert-Preview-Windows-x64.zip"
+          if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) {
+            throw "Preview 16 package ZIP was not downloaded: $archive"
+          }
+          $appDir = Join-Path $env:RUNNER_TEMP "AI-Browser-CEF-Preview-16"
+          Remove-Item -LiteralPath $appDir -Recurse -Force -ErrorAction SilentlyContinue
+          Expand-Archive -LiteralPath $archive -DestinationPath $appDir -Force
+          $exe = Join-Path $appDir "AI-Browser.exe"
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+            throw "AI-Browser.exe is missing from Preview 16 package."
+          }
+          Write-Host "[SCREENSHOT] EXE=$exe"
+          Write-Host "[SCREENSHOT] EXE SHA256=$((Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash)"
+
+      - name: Launch the real application window and capture it
+        shell: pwsh
+        timeout-minutes: 2
+        run: |
+          Add-Type -AssemblyName System.Drawing
+
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          using System.Text;
+
+          public static class AiBrowserWindowCapture {
+            private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+            [StructLayout(LayoutKind.Sequential)]
+            private struct RECT {
+              public int Left;
+              public int Top;
+              public int Right;
+              public int Bottom;
+            }
+
+            [DllImport("user32.dll")]
+            private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
+            [DllImport("user32.dll")]
+            private static extern bool IsWindowVisible(IntPtr hWnd);
+            [DllImport("user32.dll")]
+            private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+            private static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int maxCount);
+            [DllImport("user32.dll")]
+            private static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+
+            public static IntPtr FindMainWindow(int targetPid) {
+              IntPtr best = IntPtr.Zero;
+              long bestArea = 0;
+              EnumWindowsProc callback = delegate(IntPtr hWnd, IntPtr lParam) {
+                uint pid;
+                GetWindowThreadProcessId(hWnd, out pid);
+                if (pid != (uint)targetPid || !IsWindowVisible(hWnd))
+                  return true;
+
+                RECT rect;
+                if (!GetWindowRect(hWnd, out rect))
+                  return true;
+
+                int width = rect.Right - rect.Left;
+                int height = rect.Bottom - rect.Top;
+                if (width < 700 || height < 450)
+                  return true;
+
+                var title = new StringBuilder(512);
+                GetWindowText(hWnd, title, title.Capacity);
+                long area = (long)width * height;
+                if (area > bestArea) {
+                  bestArea = area;
+                  best = hWnd;
+                }
+                return true;
+              };
+              EnumWindows(callback, IntPtr.Zero);
+              GC.KeepAlive(callback);
+              return best;
+            }
+
+            public static int[] GetBounds(IntPtr hWnd) {
+              RECT rect;
+              if (!GetWindowRect(hWnd, out rect))
+                throw new InvalidOperationException("GetWindowRect failed.");
+              return new int[] { rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top };
+            }
+
+            public static string GetTitle(IntPtr hWnd) {
+              var title = new StringBuilder(512);
+              GetWindowText(hWnd, title, title.Capacity);
+              return title.ToString();
+            }
+          }
+          '@
+
+          $appDir = Join-Path $env:RUNNER_TEMP "AI-Browser-CEF-Preview-16"
+          $exe = Join-Path $appDir "AI-Browser.exe"
+          $outDir = Join-Path $env:RUNNER_TEMP "AI-Browser-CEF-UI-Screenshot"
+          New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+          $png = Join-Path $outDir "AI-Browser-CEF-Preview-16.png"
+          $process = $null
+
+          try {
+            Write-Host "[SCREENSHOT] Launching the packaged AI-Browser.exe normally (no smoke-test flags)."
+            $process = Start-Process -FilePath $exe -WorkingDirectory $appDir -PassThru
+            Write-Host "[SCREENSHOT] Main process PID=$($process.Id)"
+
+            $window = [IntPtr]::Zero
+            for ($attempt = 0; $attempt -lt 40; $attempt++) {
+              Start-Sleep -Milliseconds 500
+              $process.Refresh()
+              if ($process.HasExited) {
+                throw "AI Browser exited before its main window appeared (code $($process.ExitCode))."
+              }
+              $window = [AiBrowserWindowCapture]::FindMainWindow($process.Id)
+              if ($window -ne [IntPtr]::Zero) { break }
+            }
+            if ($window -eq [IntPtr]::Zero) {
+              throw "No visible AI Browser top-level window (at least 700x450) was found."
+            }
+
+            Start-Sleep -Seconds 3
+            $bounds = [AiBrowserWindowCapture]::GetBounds($window)
+            $left = $bounds[0]
+            $top = $bounds[1]
+            $width = $bounds[2]
+            $height = $bounds[3]
+            if ($width -lt 700 -or $height -lt 450) {
+              throw "The AI Browser window has invalid dimensions: ${width}x${height}"
+            }
+
+            Write-Host "[SCREENSHOT] Window title=$([AiBrowserWindowCapture]::GetTitle($window))"
+            Write-Host "[SCREENSHOT] Window bounds=${left},${top},${width},${height}"
+
+            $bitmap = New-Object System.Drawing.Bitmap($width, $height)
+            $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+            try {
+              $graphics.CopyFromScreen($left, $top, 0, 0, $bitmap.Size)
+              $bitmap.Save($png, [System.Drawing.Imaging.ImageFormat]::Png)
+            }
+            finally {
+              $graphics.Dispose()
+              $bitmap.Dispose()
+            }
+
+            if (-not (Test-Path -LiteralPath $png -PathType Leaf)) {
+              throw "Screenshot PNG was not created."
+            }
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $png).Hash
+            $length = (Get-Item -LiteralPath $png).Length
+            @(
+              "Application: AI Browser CEF Preview 16"
+              "Executable: AI-Browser.exe"
+              "Process PID: $($process.Id)"
+              "Window title: $([AiBrowserWindowCapture]::GetTitle($window))"
+              "Window bounds: ${left},${top},${width},${height}"
+              "Screenshot file: AI-Browser-CEF-Preview-16.png"
+              "Screenshot bytes: $length"
+              "Screenshot SHA-256: $hash"
+              "Launch mode: ordinary user launch; no smoke-test environment variables"
+            ) | Set-Content -LiteralPath (Join-Path $outDir "capture-info.txt") -Encoding utf8
+            Write-Host "[SCREENSHOT] Captured $png ($length bytes), SHA-256=$hash"
+          }
+          finally {
+            if ($process) {
+              $process.Refresh()
+              if (-not $process.HasExited) {
+                & "$env:WINDIR/System32/taskkill.exe" /PID $process.Id /T /F | Out-Null
+              }
+            }
+          }
+
+      - name: Upload the screenshot
+        uses: actions/upload-artifact@v4
+        with:
+          name: AI-Browser-CEF-UI-Screenshot
+          path: ${{ runner.temp }}/AI-Browser-CEF-UI-Screenshot/*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
