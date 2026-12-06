@@ -456,12 +456,13 @@ permissions:
     endpoint: ${{ vars.AZURE_ARTIFACT_SIGNING_ENDPOINT }}
     signing-account-name: ${{ vars.AZURE_ARTIFACT_SIGNING_ACCOUNT }}
     certificate-profile-name: ${{ vars.AZURE_ARTIFACT_SIGNING_PROFILE }}
-    files-folder: ${{ github.workspace }}\\cef-runtime
+    files-folder: ${{ github.workspace }}\cef-runtime
     files-folder-filter: exe,dll
     files-folder-recurse: true
     file-digest: SHA256
     timestamp-rfc3161: http://timestamp.acs.microsoft.com
     timestamp-digest: SHA256
+    append-signature: true
 ```
 
 После подписи обязательно выполнить `scripts/cef/verify-authenticode.ps1 -Path <runtime> -RequireTimestamp`, затем сформировать ZIP и SHA-256. До такого подтверждения release ZIP не публиковать. В рабочем workflow дополнительно потребуется защищённое GitHub Environment `cef-release-signing` и ограничение federated credential только точным доверенным ref; нельзя разрешать подпись на произвольном pull request или публичной ветке.
