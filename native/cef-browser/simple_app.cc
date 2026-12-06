@@ -95,6 +95,7 @@ constexpr cef_color_t kColorToolbar = 0xFFE2E8F0;
 constexpr cef_color_t kColorPanel = 0xFFF1F5F9;
 constexpr cef_color_t kColorControl = 0xFFFFFFFF;
 constexpr cef_color_t kColorAccent = 0xFF2563EB;
+constexpr cef_color_t kColorButtonText = 0xFF0F172A;
 constexpr cef_color_t kColorLightText = 0xFFFFFFFF;
 
 const std::wstring kProfileManagerSmokeName = L"Тестовый аккаунт 3";
@@ -2113,7 +2114,7 @@ class BrowserWindow final : public CefWindowDelegate,
     button->SetID(id);
     button->SetMinimumSize(CefSize(84, 40));
     button->SetBackgroundColor(kColorControl);
-    button->SetEnabledTextColors(kColorText);
+    button->SetEnabledTextColors(kColorButtonText);
     button->SetFontList(L"Segoe UI, 13px");
     button->SetInsets(CefInsets(7, 12, 7, 12));
     return button;
