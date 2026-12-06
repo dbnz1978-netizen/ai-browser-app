@@ -8,6 +8,7 @@ on:
       - prototype/cef-library-loader-retry
       - prototype/cef-chrome-runtime
       - prototype/cef-chrome-window-alloy-tabs
+      - work/cef-profile-view-lifecycle
     paths:
       - ".github/workflows/cef-engine-prototype.yml"
       - "native/cef-browser/**"
@@ -152,6 +153,7 @@ jobs:
           $env:AI_BROWSER_CEF_SMOKE_DYNAMIC_TABS = "1"
           $env:AI_BROWSER_CEF_SMOKE_PROFILE_MANAGER = "1"
           $env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY = "1"
+          $env:AI_BROWSER_CEF_SMOKE_VIEW_LIFECYCLE = "1"
           Remove-Item -LiteralPath $profileRoot -Recurse -Force -ErrorAction SilentlyContinue
           $marker = Join-Path $profileRoot "cef-smoke.ready"
           $trace = Join-Path $profileRoot "cef-smoke.trace"
@@ -263,6 +265,20 @@ jobs:
             if ($smokeTrace -notmatch "profile-metadata-saved-3") { throw "The third profile metadata was not saved." }
             if ($smokeTrace -notmatch "profile-manager-fields-written-3") { throw "Profile manager did not save edited fields." }
             if ($smokeTrace -notmatch "profile-manager-search-matched-3" -or $smokeTrace -notmatch "profile-manager-search-cleared-3") { throw "Profile manager search/filter behavior failed." }
+            foreach ($requiredLifecycleTrace in @(
+              "profile-view-close-requested-1",
+              "profile-view-do-close-1",
+              "profile-view-before-close-1",
+              "profile-view-other-account-still-open-1",
+              "profile-view-reopen-requested-1",
+              "profile-view-reopen-context-verified-1",
+              "profile-view-reopen-cookie-verified-1",
+              "browser-created-4"
+            )) {
+              if ($smokeTrace -notmatch [regex]::Escape($requiredLifecycleTrace)) {
+                throw "CEF profile-view lifecycle test did not record: $requiredLifecycleTrace"
+              }
+            }
 
             $metadataPath = Join-Path $profileRoot "profiles.json"
             if (-not (Test-Path -LiteralPath $metadataPath -PathType Leaf)) { throw "Persistent profile metadata file is missing." }
@@ -291,6 +307,7 @@ jobs:
             Remove-Item Env:AI_BROWSER_CEF_SMOKE_DYNAMIC_TABS -ErrorAction SilentlyContinue
             Remove-Item Env:AI_BROWSER_CEF_SMOKE_PROFILE_MANAGER -ErrorAction SilentlyContinue
             Remove-Item Env:AI_BROWSER_CEF_SMOKE_EXIT_ON_READY -ErrorAction SilentlyContinue
+            Remove-Item Env:AI_BROWSER_CEF_SMOKE_VIEW_LIFECYCLE -ErrorAction SilentlyContinue
             if ($process) {
               $process.Refresh()
               if (-not $process.HasExited) { & "$env:WINDIR/System32/taskkill.exe" /PID $process.Id /T /F | Out-Null }
