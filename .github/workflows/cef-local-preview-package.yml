@@ -265,7 +265,7 @@ jobs:
                   throw "Temporary certificate cleanup verification failed for $storePath."
                 }
               } catch {
-                Write-Warning "Could not fully clean temporary certificate entries from $storePath: $($_.Exception.Message)"
+                Write-Warning "Could not fully clean temporary certificate entries from $($storePath): $($_.Exception.Message)"
               }
             }
             Remove-Item -LiteralPath $validationRoot -Recurse -Force -ErrorAction SilentlyContinue
