@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: cef-no-cert-preview-\${{ github.ref }}
+  group: cef-no-cert-preview-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -278,6 +278,10 @@ jobs:
 
           # Remove smoke-test profiles and logs before assembling the user's package.
           Remove-Item -LiteralPath (Join-Path $output "data") -Recurse -Force -ErrorAction SilentlyContinue
+          # Keep only the regular standalone EXE path; remove unused bootstrap/client-DLL files if present.
+          foreach ($unused in @("bootstrap.exe", "bootstrapc.exe", "cefsimple.dll")) {
+            Remove-Item -LiteralPath (Join-Path $output $unused) -Force -ErrorAction SilentlyContinue
+          }
 
           $packageRoot = Join-Path $env:RUNNER_TEMP "AI-Browser-CEF-NoCert-Preview"
           $archive = Join-Path $env:RUNNER_TEMP "AI-Browser-CEF-NoCert-Preview-Windows-x64.zip"
@@ -332,10 +336,10 @@ jobs:
       - name: Upload CEF Local Preview without certificate
         uses: actions/upload-artifact@v4
         with:
-          name: AI-Browser-CEF-NoCert-Preview-\${{ github.run_number }}
+          name: AI-Browser-CEF-NoCert-Preview-${{ github.run_number }}
           path: |
-            \${{ runner.temp }}/AI-Browser-CEF-NoCert-Preview-Windows-x64.zip
-            \${{ runner.temp }}/AI-Browser-CEF-NoCert-Preview-Windows-x64.zip.sha256
+            ${{ runner.temp }}/AI-Browser-CEF-NoCert-Preview-Windows-x64.zip
+            ${{ runner.temp }}/AI-Browser-CEF-NoCert-Preview-Windows-x64.zip.sha256
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
