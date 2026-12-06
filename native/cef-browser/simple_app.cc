@@ -95,8 +95,6 @@ constexpr cef_color_t kColorToolbar = 0xFFE2E8F0;
 constexpr cef_color_t kColorPanel = 0xFFF1F5F9;
 constexpr cef_color_t kColorControl = 0xFFFFFFFF;
 constexpr cef_color_t kColorAccent = 0xFF2563EB;
-constexpr cef_color_t kColorText = 0xFF0F172A;
-constexpr cef_color_t kColorMutedText = 0xFF64748B;
 constexpr cef_color_t kColorLightText = 0xFFFFFFFF;
 
 const std::wstring kProfileManagerSmokeName = L"Тестовый аккаунт 3";
@@ -2102,11 +2100,10 @@ class BrowserWindow final : public CefWindowDelegate,
     if (!field) {
       return;
     }
+    // CEF 158 removed the old text/placeholder color setters from
+    // CefTextfield. Keep the supported custom background, font and insets;
+    // Chromium supplies the text and caret colors from the active theme.
     field->SetBackgroundColor(kColorControl);
-    field->SetTextColor(kColorText);
-    field->SetPlaceholderTextColor(kColorMutedText);
-    field->SetSelectionBackgroundColor(0xFFBFDBFE);
-    field->SetSelectionTextColor(kColorText);
     field->SetFontList(L"Segoe UI, 14px");
     field->SetInsets(CefInsets(7, 12, 7, 12));
   }
