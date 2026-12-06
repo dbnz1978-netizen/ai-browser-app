@@ -3,7 +3,6 @@ $trustStoresAdded = [System.Collections.Generic.List[string]]::new()
 $createdCertificate = ($subjectCertificates.Count -eq 0)
 
 try {
-    $certificateFile = Join-Path $resolvedPackagePath "AI-Browser-Local-Preview.cer"
     Export-Certificate -Cert $certificate -FilePath $certificateFile -Force | Out-Null
     if (-not (Test-Path -LiteralPath $certificateFile -PathType Leaf)) {
         throw "Не удалось экспортировать открытый сертификат."
@@ -120,7 +119,7 @@ try {
                 Remove-Item -LiteralPath $storedCertificate.PSPath -Force -ErrorAction Stop
             }
         } catch {
-            Write-Warning "Не удалось автоматически откатить доверие в CurrentUser\$storeName: $($_.Exception.Message)"
+            Write-Warning "Не удалось автоматически откатить доверие в CurrentUser\${storeName}: $($_.Exception.Message)"
         }
     }
 
