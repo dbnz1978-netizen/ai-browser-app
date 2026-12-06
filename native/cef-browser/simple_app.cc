@@ -457,9 +457,11 @@ class BrowserWindow final : public CefWindowDelegate,
 
     profile_name_field_ = CefTextfield::CreateTextfield(this);
     profile_name_field_->SetID(kProfileNameFieldId);
+    profile_name_field_->SetFocusable(true);
     profile_name_field_->SetPlaceholderText(L"Название аккаунта");
     profile_description_field_ = CefTextfield::CreateTextfield(this);
     profile_description_field_->SetID(kProfileDescriptionFieldId);
+    profile_description_field_->SetFocusable(true);
     profile_description_field_->SetPlaceholderText(
         L"Описание — например, назначение или владелец");
     profile_color_button_ =
@@ -483,7 +485,9 @@ class BrowserWindow final : public CefWindowDelegate,
     reload_button_ = CreateButton(L"Обновить", kReloadButtonId);
     address_field_ = CefTextfield::CreateTextfield(this);
     address_field_->SetID(kAddressFieldId);
+    address_field_->SetFocusable(true);
     address_field_->SetPlaceholderText(L"Введите адрес сайта");
+    WriteSmokeTrace(profile_root_, "address-field-focusable-enabled");
     go_button_ = CreateButton(L"Перейти", kGoButtonId);
     download_manager_button_ =
         CreateButton(L"Загрузки (0)", kDownloadManagerButtonId);
@@ -897,7 +901,7 @@ class BrowserWindow final : public CefWindowDelegate,
     CEF_REQUIRE_UI_THREAD();
     WriteSmokeTrace(profile_root_, "window-created-callback");
     window_ = window;
-    window_->SetTitle(L"AI Browser — тест CEF");
+    window_->SetTitle(L"AI Browser");
     window_->SetToFillLayout();
     window_->AddChildView(root_panel_);
     window_->Show();
@@ -1129,12 +1133,44 @@ class BrowserWindow final : public CefWindowDelegate,
 
   void OnAfterCreated(CefRefPtr<CefBrowser> browser) override {
     CEF_REQUIRE_UI_THREAD();
-    if (browser) {
-      ++created_browser_count_;
-      WriteSmokeTrace(profile_root_, "browser-created-" +
-                      std::to_string(created_browser_count_));
-      WriteSmokeReadyMarker();
+    if (!browser) {
+      return;
     }
+
+    ++created_browser_count_;
+    WriteSmokeTrace(profile_root_, "browser-created-" +
+                    std::to_string(created_browser_count_));
+
+    // The old CI probe loaded example.com as BrowserView's initial URL. That
+    // verified Chromium networking, but bypassed the address field and the
+    // same navigation handler used by the user. The revised probe starts at
+    // about:blank and dispatches Enter through the address-field delegate.
+    const int index = FindTab(browser);
+    if (index >= 0 && IsSmokeTestEnabled() &&
+        !GetNavigationTestUrl().empty() &&
+        !tabs_[index].navigation_test_dispatched) {
+      tabs_[index].navigation_test_dispatched = true;
+      ActivateTab(index);
+      address_field_->SetText(CefString(GetNavigationTestUrl()));
+      address_field_->RequestFocus();
+
+      CefKeyEvent enter_key = {};
+      enter_key.type = KEYEVENT_RAWKEYDOWN;
+      enter_key.windows_key_code = 0x0D;
+      if (OnKeyEvent(address_field_, enter_key)) {
+        WriteSmokeTrace(
+            profile_root_,
+            "address-bar-enter-dispatched-" + std::to_string(tabs_[index].id));
+      } else {
+        tabs_[index].navigation_test_completed = false;
+        WriteSmokeTrace(
+            profile_root_,
+            "address-bar-enter-dispatch-failed-" +
+                std::to_string(tabs_[index].id));
+      }
+    }
+
+    WriteSmokeReadyMarker();
   }
 
   void OnAddressChange(CefRefPtr<CefBrowser> browser,
@@ -1639,6 +1675,7 @@ class BrowserWindow final : public CefWindowDelegate,
     bool storage_test_completed = false;
     bool storage_test_succeeded = false;
     bool popup_parent_loaded = false;
+    bool navigation_test_dispatched = false;
     bool navigation_test_completed = false;
     CefRefPtr<CefRequestContext> request_context;
     CefRefPtr<ProfileRequestContextHandler> request_context_handler;
@@ -2611,7 +2648,10 @@ class BrowserWindow final : public CefWindowDelegate,
 
     const std::string navigation_url = GetNavigationTestUrl();
     if (!navigation_url.empty()) {
-      return CefString(navigation_url);
+      // Navigation CI must exercise the address field after the browser is
+      // created, rather than passing simply because the initial URL loaded.
+      return IsSmokeTestEnabled() ? CefString(L"about:blank")
+                                  : CefString(navigation_url);
     }
 
     const std::string popup_url = GetPopupTestUrl();
@@ -3537,7 +3577,8 @@ class BrowserWindow final : public CefWindowDelegate,
       return;
     }
 
-    std::wstring value = address_field_->GetText().ToWString();
+    std::wstring value =
+        TrimWhitespace(address_field_->GetText().ToWString());
     if (value.empty()) {
       return;
     }
@@ -3550,10 +3591,19 @@ class BrowserWindow final : public CefWindowDelegate,
       return;
     }
 
-    const auto browser = tabs_[active_tab_index_].browser_view->GetBrowser();
-    if (browser) {
-      browser->GetMainFrame()->LoadURL(value);
+    const auto browser = tabs_[active_tab_index_].browser_view
+                             ? tabs_[active_tab_index_].browser_view->GetBrowser()
+                             : nullptr;
+    const auto main_frame = browser ? browser->GetMainFrame() : nullptr;
+    if (!main_frame) {
+      WriteSmokeTrace(profile_root_, "navigation-rejected-browser-not-ready");
+      return;
     }
+
+    address_field_->SetText(value);
+    main_frame->LoadURL(value);
+    browser->GetHost()->SetFocus(true);
+    WriteSmokeTrace(profile_root_, "navigation-request-sent");
   }
 
   void NavigateHistory(int direction) {
