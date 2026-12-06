@@ -5,6 +5,7 @@ on:
     branches:
       - work/cef-no-cert-preview
       - work/cef-addressbar-focus-fix
+      - prototype/cef-chrome-window-alloy-tabs
     paths:
       - ".github/workflows/cef-local-preview-no-cert.yml"
       - "native/cef-browser/**"
