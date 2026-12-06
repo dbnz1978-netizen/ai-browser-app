@@ -3849,7 +3849,7 @@ class BrowserWindow final : public CefWindowDelegate,
     }
   }
 
-remove close method  void ReloadActiveTab() {
+  void ReloadActiveTab() {
     CEF_REQUIRE_UI_THREAD();
     const auto browser = ActiveBrowser();
     if (browser) {
@@ -3877,7 +3877,7 @@ remove close method  void ReloadActiveTab() {
     if (reload_button_) {
       reload_button_->SetEnabled(browser != nullptr);
     }
-remove button enabled  }
+  }
 
   const std::wstring profile_root_;
   int active_tab_index_ = 0;
