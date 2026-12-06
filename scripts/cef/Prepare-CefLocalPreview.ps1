@@ -65,27 +65,50 @@ try {
         throw "Не найден certutil.exe."
     }
 
-    foreach ($storeName in @("Root", "TrustedPublisher")) {
-        $storePath = "Cert:\CurrentUser\$storeName"
-        $alreadyTrusted = Get-ChildItem -Path $storePath |
-            Where-Object { $_.Thumbprint -eq $certificate.Thumbprint } |
-            Select-Object -First 1
+    # Use the .NET X509Store API directly. Launching certutil.exe from a
+    # non-interactive Windows runner can stall while updating a user trust
+    # store; the in-process API avoids the external process and its prompt/
+    # timeout behavior. Only CurrentUser stores are touched.
+    $publicTrustCertificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($certificateFile)
+    try {
+        foreach ($storeName in @("Root", "TrustedPublisher")) {
+            $store = [System.Security.Cryptography.X509Certificates.X509Store]::new(
+                $storeName,
+                [System.Security.Cryptography.X509Certificates.StoreLocation]::CurrentUser
+            )
+            try {
+                $store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+                $alreadyTrusted = $false
+                foreach ($storedCertificate in $store.Certificates) {
+                    if ($storedCertificate.Thumbprint -eq $certificate.Thumbprint) {
+                        $alreadyTrusted = $true
+                        break
+                    }
+                }
 
-        if (-not $alreadyTrusted) {
-            Write-Host "[CEF-LOCAL-SIGN] Adding certificate to CurrentUser\$storeName (not LocalMachine)."
-            $trustStoresAdded.Add($storeName)
-            & $certUtil -user -addstore -f $storeName $certificateFile
-            if ($LASTEXITCODE -ne 0) {
-                throw "Не удалось добавить сертификат в хранилище CurrentUser\${storeName}: код $LASTEXITCODE."
+                if (-not $alreadyTrusted) {
+                    Write-Host "[CEF-LOCAL-SIGN] Adding certificate to CurrentUser\$storeName (not LocalMachine)."
+                    $store.Add($publicTrustCertificate)
+                    $trustStoresAdded.Add($storeName)
+                }
+
+                $verifiedTrust = $false
+                foreach ($storedCertificate in $store.Certificates) {
+                    if ($storedCertificate.Thumbprint -eq $certificate.Thumbprint) {
+                        $verifiedTrust = $true
+                        break
+                    }
+                }
+                if (-not $verifiedTrust) {
+                    throw "Сертификат не найден после добавления в CurrentUser\${storeName}."
+                }
+                Write-Host "[CEF-LOCAL-SIGN] Verified CurrentUser\$storeName certificate trust."
+            } finally {
+                $store.Dispose()
             }
         }
-
-        $verifiedTrust = Get-ChildItem -Path $storePath |
-            Where-Object { $_.Thumbprint -eq $certificate.Thumbprint } |
-            Select-Object -First 1
-        if (-not $verifiedTrust) {
-            throw "Сертификат не найден после добавления в CurrentUser\${storeName}."
-        }
+    } finally {
+        $publicTrustCertificate.Dispose()
     }
 
     $requiredSignedNames = @("cefsimple.exe", "chrome_elf.dll", "cefsimple.dll")
@@ -161,17 +184,27 @@ try {
     Write-Warning "Подготовка CEF Preview завершилась ошибкой. Удаляю только доверие, добавленное этим запуском."
 
     foreach ($storeName in ($trustStoresAdded | Select-Object -Unique)) {
+        $store = $null
         try {
-            $storePath = "Cert:\CurrentUser\$storeName"
+            $store = [System.Security.Cryptography.X509Certificates.X509Store]::new(
+                $storeName,
+                [System.Security.Cryptography.X509Certificates.StoreLocation]::CurrentUser
+            )
+            $store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
             $storedCertificates = @(
-                Get-ChildItem -Path $storePath |
-                    Where-Object { $_.Thumbprint -eq $certificate.Thumbprint }
+                foreach ($storedCertificate in $store.Certificates) {
+                    if ($storedCertificate.Thumbprint -eq $certificate.Thumbprint) {
+                        $storedCertificate
+                    }
+                }
             )
             foreach ($storedCertificate in $storedCertificates) {
-                Remove-Item -LiteralPath $storedCertificate.PSPath -Force -ErrorAction Stop
+                $store.Remove($storedCertificate)
             }
         } catch {
             Write-Warning "Не удалось автоматически откатить доверие в CurrentUser\${storeName}: $($_.Exception.Message)"
+        } finally {
+            if ($store) { $store.Dispose() }
         }
     }
 
