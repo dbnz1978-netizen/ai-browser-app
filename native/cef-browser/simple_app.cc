@@ -521,7 +521,8 @@ class BrowserWindow final : public CefWindowDelegate,
     address_field_->SetID(kAddressFieldId);
     StyleTextField(address_field_);
     address_field_->SetFocusable(true);
-    address_field_->SetPlaceholderText(L"Введите адрес или поисковый запрос");
+    address_field_->SetPlaceholderText(L"Введите адрес сайта или запрос для поиска");
+    address_field_->SetAccessibleName(L"Адрес сайта или поисковый запрос");
     WriteSmokeTrace(profile_root_, "address-field-focusable-enabled");
     go_button_ = CreateButton(L"Перейти", kGoButtonId);
     go_button_->SetBackgroundColor(kColorAccent);
@@ -967,7 +968,6 @@ class BrowserWindow final : public CefWindowDelegate,
 
   void OnWindowDestroyed(CefRefPtr<CefWindow> window) override {
     CEF_REQUIRE_UI_THREAD();
-    profile_manager_button_ = nullptr;
     window_ = nullptr;
     root_panel_ = nullptr;
     tabs_bar_ = nullptr;
@@ -3701,11 +3701,33 @@ class BrowserWindow final : public CefWindowDelegate,
       return;
     }
 
-    if (value.find(L"://") == std::wstring::npos) {
+    // Treat plain words and phrases as search requests. Host names, IP
+    // addresses and explicit URLs are navigated directly. CefURIEncode keeps
+    // Cyrillic and punctuation intact when building the search query.
+    const bool has_explicit_scheme =
+        value.find(L"://") != std::wstring::npos ||
+        value.rfind(L"about:", 0) == 0;
+    const bool has_whitespace =
+        std::any_of(value.begin(), value.end(), [](wchar_t character) {
+          return std::iswspace(character) != 0;
+        });
+    const bool looks_like_host =
+        value.find(L'.') != std::wstring::npos ||
+        value.rfind(L"localhost", 0) == 0 ||
+        value.rfind(L"127.0.0.1", 0) == 0;
+    if (!has_explicit_scheme && (has_whitespace || !looks_like_host)) {
+      value = L"https://www.google.com/search?q=" +
+              CefURIEncode(value, false).ToWString();
+      WriteSmokeTrace(profile_root_, "navigation-search-query-resolved");
+    } else if (value.find(L"://") == std::wstring::npos &&
+               value.rfind(L"about:", 0) != 0) {
       value = L"https://" + value;
     }
+
     if (value.rfind(L"https://", 0) != 0 &&
-        value.rfind(L"http://", 0) != 0) {
+        value.rfind(L"http://", 0) != 0 &&
+        value.rfind(L"about:", 0) != 0) {
+      WriteSmokeTrace(profile_root_, "navigation-rejected-unsupported-scheme");
       return;
     }
 
