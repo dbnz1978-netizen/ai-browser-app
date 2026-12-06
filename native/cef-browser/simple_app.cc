@@ -72,6 +72,7 @@ constexpr int kProfileButtonIdBase = 1000;
 constexpr int kDownloadManagerButtonId = 19;
 constexpr int kDownloadFolderButtonId = 20;
 constexpr int kDownloadManagerCloseButtonId = 21;
+constexpr int kProfileManagerToggleButtonId = 22;
 constexpr int kDownloadActionButtonIdBase = 20000;
 constexpr int kDownloadInfoFieldIdBase = 40000;
 
@@ -84,6 +85,19 @@ constexpr cef_color_t kProfileColors[kProfileColorPaletteSize] = {
 constexpr const wchar_t* kProfileColorNames[kProfileColorPaletteSize] = {
     L"Синий", L"Зелёный", L"Жёлтый",
     L"Фиолетовый", L"Красный", L"Бирюзовый"};
+
+// Consistent neutral browser chrome: dark account strip, light navigation and
+// manager surfaces, white address field and page content.
+constexpr cef_color_t kColorWindow = 0xFFF8FAFC;
+constexpr cef_color_t kColorHeader = 0xFF111827;
+constexpr cef_color_t kColorHeaderButton = 0xFF334155;
+constexpr cef_color_t kColorToolbar = 0xFFE2E8F0;
+constexpr cef_color_t kColorPanel = 0xFFF1F5F9;
+constexpr cef_color_t kColorControl = 0xFFFFFFFF;
+constexpr cef_color_t kColorAccent = 0xFF2563EB;
+constexpr cef_color_t kColorText = 0xFF0F172A;
+constexpr cef_color_t kColorMutedText = 0xFF64748B;
+constexpr cef_color_t kColorLightText = 0xFFFFFFFF;
 
 const std::wstring kProfileManagerSmokeName = L"Тестовый аккаунт 3";
 const std::wstring kProfileManagerSmokeDescription =
@@ -368,6 +382,13 @@ class BrowserWindow final : public CefWindowDelegate,
     navigation_bar_->SetID(kNavigationBarId);
     content_panel_->SetID(kContentPanelId);
 
+    root_panel_->SetBackgroundColor(kColorWindow);
+    tabs_bar_->SetBackgroundColor(kColorHeader);
+    profile_search_panel_->SetBackgroundColor(kColorPanel);
+    profile_editor_panel_->SetBackgroundColor(kColorPanel);
+    navigation_bar_->SetBackgroundColor(kColorToolbar);
+    content_panel_->SetBackgroundColor(kColorControl);
+
     CefBoxLayoutSettings root_settings;
     root_settings.horizontal = false;
     root_settings.between_child_spacing = 0;
@@ -390,6 +411,7 @@ class BrowserWindow final : public CefWindowDelegate,
     downloads_settings.default_flex = 0;
     downloads_panel_ = CefPanel::CreatePanel(this);
     downloads_panel_->SetID(kDownloadsPanelId);
+    downloads_panel_->SetBackgroundColor(kColorPanel);
     downloads_panel_->SetToBoxLayout(downloads_settings);
 
     downloads_header_panel_ = CefPanel::CreatePanel(this);
@@ -398,6 +420,8 @@ class BrowserWindow final : public CefWindowDelegate,
     downloads_title_field_ = CefTextfield::CreateTextfield(this);
     downloads_title_field_->SetID(kDownloadsTitleFieldId);
     downloads_title_field_->SetReadOnly(true);
+    StyleTextField(downloads_title_field_);
+    downloads_title_field_->SetBackgroundColor(kColorPanel);
     downloads_title_field_->SetText(L"Загрузки");
     downloads_folder_button_ =
         CreateButton(L"Открыть папку", kDownloadFolderButtonId);
@@ -426,6 +450,8 @@ class BrowserWindow final : public CefWindowDelegate,
     downloads_empty_field_ = CefTextfield::CreateTextfield(this);
     downloads_empty_field_->SetID(kDownloadsEmptyFieldId);
     downloads_empty_field_->SetReadOnly(true);
+    StyleTextField(downloads_empty_field_);
+    downloads_empty_field_->SetBackgroundColor(kColorPanel);
     downloads_empty_field_->SetText(L"Здесь будут отображаться скачиваемые файлы");
     downloads_list_panel_->AddChildView(downloads_empty_field_);
     downloads_list_panel_->SetBounds(CefRect(0, 0, 1160, 44));
@@ -457,10 +483,12 @@ class BrowserWindow final : public CefWindowDelegate,
 
     profile_name_field_ = CefTextfield::CreateTextfield(this);
     profile_name_field_->SetID(kProfileNameFieldId);
+    StyleTextField(profile_name_field_);
     profile_name_field_->SetFocusable(true);
     profile_name_field_->SetPlaceholderText(L"Название аккаунта");
     profile_description_field_ = CefTextfield::CreateTextfield(this);
     profile_description_field_->SetID(kProfileDescriptionFieldId);
+    StyleTextField(profile_description_field_);
     profile_description_field_->SetFocusable(true);
     profile_description_field_->SetPlaceholderText(
         L"Описание — например, назначение или владелец");
@@ -480,18 +508,27 @@ class BrowserWindow final : public CefWindowDelegate,
       editor_layout->SetFlexForView(profile_description_field_, 1);
     }
 
-    back_button_ = CreateButton(L"Назад", kBackButtonId);
-    forward_button_ = CreateButton(L"Вперёд", kForwardButtonId);
-    reload_button_ = CreateButton(L"Обновить", kReloadButtonId);
+    back_button_ = CreateButton(L"←", kBackButtonId);
+    back_button_->SetMinimumSize(CefSize(46, 40));
+    back_button_->SetTooltipText(L"Назад");
+    forward_button_ = CreateButton(L"→", kForwardButtonId);
+    forward_button_->SetMinimumSize(CefSize(46, 40));
+    forward_button_->SetTooltipText(L"Вперёд");
+    reload_button_ = CreateButton(L"↻", kReloadButtonId);
+    reload_button_->SetMinimumSize(CefSize(46, 40));
+    reload_button_->SetTooltipText(L"Обновить");
     address_field_ = CefTextfield::CreateTextfield(this);
     address_field_->SetID(kAddressFieldId);
+    StyleTextField(address_field_);
     address_field_->SetFocusable(true);
-    address_field_->SetPlaceholderText(L"Введите адрес сайта");
+    address_field_->SetPlaceholderText(L"Введите адрес или поисковый запрос");
     WriteSmokeTrace(profile_root_, "address-field-focusable-enabled");
     go_button_ = CreateButton(L"Перейти", kGoButtonId);
+    go_button_->SetBackgroundColor(kColorAccent);
+    go_button_->SetEnabledTextColors(kColorLightText);
     download_manager_button_ =
-        CreateButton(L"Загрузки (0)", kDownloadManagerButtonId);
-    download_manager_button_->SetMinimumSize(CefSize(112, 34));
+        CreateButton(L"Загрузки", kDownloadManagerButtonId);
+    download_manager_button_->SetMinimumSize(CefSize(108, 40));
 
     navigation_bar_->AddChildView(back_button_);
     navigation_bar_->AddChildView(forward_button_);
@@ -539,9 +576,27 @@ class BrowserWindow final : public CefWindowDelegate,
     for (auto& tab : tabs_) {
       tabs_bar_->AddChildView(tab.tab_button);
     }
+    profile_manager_visible_ = IsSmokeTestEnabled();
+    profile_manager_button_ =
+        CreateButton(profile_manager_visible_ ? L"Скрыть аккаунты"
+                                              : L"Управление аккаунтами",
+                     kProfileManagerToggleButtonId);
+    profile_manager_button_->SetMinimumSize(CefSize(154, 40));
+    profile_manager_button_->SetBackgroundColor(kColorHeaderButton);
+    profile_manager_button_->SetEnabledTextColors(kColorLightText);
+    tabs_bar_->AddChildView(profile_manager_button_);
+
     new_profile_button_ = CreateButton(L"+ Аккаунт", kAddProfileButtonId);
-    new_profile_button_->SetMinimumSize(CefSize(116, 34));
+    new_profile_button_->SetMinimumSize(CefSize(126, 40));
+    new_profile_button_->SetBackgroundColor(kColorAccent);
+    new_profile_button_->SetEnabledTextColors(kColorLightText);
     tabs_bar_->AddChildView(new_profile_button_);
+
+    profile_search_panel_->SetVisible(profile_manager_visible_);
+    profile_editor_panel_->SetVisible(profile_manager_visible_);
+    WriteSmokeTrace(profile_root_,
+                    profile_manager_visible_ ? "profile-manager-expanded-for-smoke"
+                                             : "profile-manager-collapsed-by-default");
     UpdateNavigationButtons();
     WriteSmokeTrace(profile_root_, "before-create-top-level-window");
 
@@ -912,6 +967,7 @@ class BrowserWindow final : public CefWindowDelegate,
 
   void OnWindowDestroyed(CefRefPtr<CefWindow> window) override {
     CEF_REQUIRE_UI_THREAD();
+    profile_manager_button_ = nullptr;
     window_ = nullptr;
     root_panel_ = nullptr;
     tabs_bar_ = nullptr;
@@ -928,6 +984,7 @@ class BrowserWindow final : public CefWindowDelegate,
     downloads_folder_button_ = nullptr;
     downloads_close_button_ = nullptr;
     download_manager_button_ = nullptr;
+    profile_manager_button_ = nullptr;
     downloads_.clear();
     profile_search_field_ = nullptr;
     profile_find_button_ = nullptr;
@@ -953,26 +1010,28 @@ class BrowserWindow final : public CefWindowDelegate,
   }
 
   CefRect GetInitialBounds(CefRefPtr<CefWindow> window) override {
-    return CefRect(80, 60, 1280, 860);
+    // Start with enough room for the account strip and URL bar while keeping
+    // the window resizable on smaller displays.
+    return CefRect(60, 40, 1440, 920);
   }
 
   CefSize GetPreferredSize(CefRefPtr<CefView> view) override {
     switch (view->GetID()) {
       case kTabsBarId:
-        return CefSize(1200, 46);
+        return CefSize(1200, 52);
       case kProfileSearchPanelId:
       case kProfileEditorPanelId:
-        return CefSize(1200, 42);
+        return CefSize(1200, 46);
       case kNavigationBarId:
-        return CefSize(1200, 48);
+        return CefSize(1200, 54);
       case kAddressFieldId:
-        return CefSize(560, 34);
+        return CefSize(560, 40);
       case kProfileSearchFieldId:
-        return CefSize(420, 34);
+        return CefSize(420, 40);
       case kProfileNameFieldId:
-        return CefSize(220, 34);
+        return CefSize(220, 40);
       case kProfileDescriptionFieldId:
-        return CefSize(420, 34);
+        return CefSize(420, 40);
       case kContentPanelId:
         return CefSize(1200, 650);
       case kDownloadsPanelId:
@@ -1070,6 +1129,9 @@ class BrowserWindow final : public CefWindowDelegate,
         return;
       case kProfileSaveButtonId:
         SaveActiveProfile();
+        return;
+      case kProfileManagerToggleButtonId:
+        ToggleProfileManager();
         return;
       case kBackButtonId:
         NavigateHistory(-1);
@@ -2036,11 +2098,52 @@ class BrowserWindow final : public CefWindowDelegate,
     return false;
   }
 
+  void StyleTextField(CefRefPtr<CefTextfield> field) {
+    if (!field) {
+      return;
+    }
+    field->SetBackgroundColor(kColorControl);
+    field->SetTextColor(kColorText);
+    field->SetPlaceholderTextColor(kColorMutedText);
+    field->SetSelectionBackgroundColor(0xFFBFDBFE);
+    field->SetSelectionTextColor(kColorText);
+    field->SetFontList(L"Segoe UI, 14px");
+    field->SetInsets(CefInsets(7, 12, 7, 12));
+  }
+
   CefRefPtr<CefLabelButton> CreateButton(const CefString& text, int id) {
     auto button = CefLabelButton::CreateLabelButton(this, text);
     button->SetID(id);
-    button->SetMinimumSize(CefSize(84, 34));
+    button->SetMinimumSize(CefSize(84, 40));
+    button->SetBackgroundColor(kColorControl);
+    button->SetEnabledTextColors(kColorText);
+    button->SetFontList(L"Segoe UI, 13px");
+    button->SetInsets(CefInsets(7, 12, 7, 12));
     return button;
+  }
+
+  void ToggleProfileManager() {
+    CEF_REQUIRE_UI_THREAD();
+    profile_manager_visible_ = !profile_manager_visible_;
+    if (profile_search_panel_) {
+      profile_search_panel_->SetVisible(profile_manager_visible_);
+    }
+    if (profile_editor_panel_) {
+      profile_editor_panel_->SetVisible(profile_manager_visible_);
+    }
+    if (profile_manager_button_) {
+      profile_manager_button_->SetText(
+          profile_manager_visible_ ? L"Скрыть аккаунты"
+                                   : L"Управление аккаунтами");
+      profile_manager_button_->SetBackgroundColor(
+          profile_manager_visible_ ? kColorAccent : kColorHeaderButton);
+    }
+    if (root_panel_) {
+      root_panel_->Layout();
+    }
+    WriteSmokeTrace(profile_root_,
+                    profile_manager_visible_ ? "profile-manager-expanded"
+                                             : "profile-manager-collapsed");
   }
 
   Tab* FindTabById(int profile_id) {
@@ -2094,12 +2197,22 @@ class BrowserWindow final : public CefWindowDelegate,
       return;
     }
     std::wstring label = tab.name;
-    if (!tab.page_title.empty()) {
-      label += L" — " + tab.page_title.substr(0, 36);
+    if (label.size() > 22) {
+      label = label.substr(0, 21) + L"…";
     }
     tab.tab_button->SetText(label);
     tab.tab_button->SetBackgroundColor(
         kProfileColors[NormalizeProfileColorIndex(tab.color_index)]);
+    tab.tab_button->SetEnabledTextColors(kColorLightText);
+    tab.tab_button->SetFontList(L"Segoe UI, 13px");
+    std::wstring tooltip = tab.name;
+    if (!tab.description.empty()) {
+      tooltip += L"\n" + tab.description;
+    }
+    if (!tab.page_title.empty()) {
+      tooltip += L"\nСтраница: " + tab.page_title;
+    }
+    tab.tab_button->SetTooltipText(tooltip);
   }
 
   void UpdateProfileEditorFromActiveTab() {
@@ -2150,6 +2263,7 @@ class BrowserWindow final : public CefWindowDelegate,
       return nullptr;
     }
     field->SetID(kProfileSearchFieldId);
+    StyleTextField(field);
     field->SetFocusable(true);
     field->SetPlaceholderText(
         L"Поиск аккаунта по названию или описанию");
@@ -2264,6 +2378,7 @@ class BrowserWindow final : public CefWindowDelegate,
     }
     tabs_[active_tab_index_].tab_button->SetBackgroundColor(
         kProfileColors[profile_editor_color_index_]);
+    tabs_[active_tab_index_].tab_button->SetEnabledTextColors(kColorLightText);
     if (profile_save_button_) {
       profile_save_button_->SetText(L"Сохранить");
     }
@@ -3096,7 +3211,10 @@ class BrowserWindow final : public CefWindowDelegate,
     tab.color_index = NormalizeProfileColorIndex(profile.color_index);
     tab.tab_button = CreateButton(profile.name,
                                   kProfileButtonIdBase + profile.id);
+    tab.tab_button->SetMinimumSize(CefSize(108, 40));
+    tab.tab_button->SetMaximumSize(CefSize(210, 40));
     tab.tab_button->SetBackgroundColor(kProfileColors[tab.color_index]);
+    tab.tab_button->SetEnabledTextColors(kColorLightText);
     tabs_.push_back(std::move(tab));
 
     // Register the profile before creating its context so even an immediate
@@ -3651,6 +3769,7 @@ class BrowserWindow final : public CefWindowDelegate,
 
   const std::wstring profile_root_;
   int active_tab_index_ = 0;
+  bool profile_manager_visible_ = false;
   size_t created_browser_count_ = 0;
   bool profile_contexts_isolated_ = false;
   bool profile_isolation_checked_ = false;
@@ -3710,6 +3829,7 @@ class BrowserWindow final : public CefWindowDelegate,
   CefRefPtr<CefLabelButton> downloads_folder_button_;
   CefRefPtr<CefLabelButton> downloads_close_button_;
   CefRefPtr<CefLabelButton> download_manager_button_;
+  CefRefPtr<CefLabelButton> profile_manager_button_;
   CefRefPtr<CefLabelButton> back_button_;
   CefRefPtr<CefLabelButton> forward_button_;
   CefRefPtr<CefLabelButton> reload_button_;
