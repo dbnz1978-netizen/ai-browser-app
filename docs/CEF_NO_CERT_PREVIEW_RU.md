@@ -12,7 +12,7 @@
 - Из главного файла запуска удалены `CefScopedLibraryLoader`, `LoadInMainAssert`, `LoadInSubProcessAssert` и `ValidateCodeSigningAssert`.
 - Не выполняется проверка цифровых подписей EXE/DLL со стороны кода AI Browser.
 - Не создаётся самоподписанный сертификат.
-- Ничего не устанавливается в `CurrentUser\\Root`, `CurrentUser\\TrustedPublisher`, `LocalMachine` или другие хранилища сертификатов.
+- Ничего не устанавливается в `CurrentUser\Root`, `CurrentUser\TrustedPublisher`, `LocalMachine` или другие хранилища сертификатов.
 - В пакет не входят скрипты установки или удаления доверия к сертификату.
 - CEF Sandbox выключен: `USE_SANDBOX=OFF`, `CefSettings.no_sandbox = true`, для `CefExecuteProcess` и `CefInitialize` передаётся `nullptr`.
 
